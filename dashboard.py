@@ -7,6 +7,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -247,11 +248,24 @@ def save_endpoints(endpoints: list[dict], file_path: Path | str | None = None) -
 
     target_file = get_endpoints_file(file_path)
     target_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = target_file.with_suffix(".tmp")
-    with open(tmp_file, "w", encoding="utf-8") as f:
-        json.dump(sanitized, f, indent=4)
-    os.chmod(tmp_file, 0o600)
-    os.replace(tmp_file, target_file)
+    tmp_file: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_file.parent,
+            prefix=f".{target_file.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            json.dump(sanitized, f, indent=4)
+            tmp_file = Path(f.name)
+        os.chmod(tmp_file, 0o600)
+        os.replace(tmp_file, target_file)
+    except Exception:
+        if tmp_file is not None:
+            tmp_file.unlink(missing_ok=True)
+        raise
 
 
 def load_endpoints(file_path: Path | str | None = None) -> list[dict]:
