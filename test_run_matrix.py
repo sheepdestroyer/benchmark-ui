@@ -636,7 +636,7 @@ flash-attn = true
 
 [Qwen3.8-27B-spec]
 hf-repo = unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
-alias = unsloth/locallama-qwen, local-qwen
+alias = unsloth/local-llm, x570-llm
 
 [PlainSection]
 hf-repo = PlainRepo:latest
@@ -668,11 +668,11 @@ hf-repo = PrefixRepo:latest
 
             # Match alias
             self.assertEqual(
-                run_matrix.map_repo_to_preset_alias("locallama-qwen", presets_file=str(presets_file)),
+                run_matrix.map_repo_to_preset_alias("local-llm", presets_file=str(presets_file)),
                 "Qwen3.8-27B-spec"
             )
             self.assertEqual(
-                run_matrix.map_repo_to_preset_alias("unsloth/local-qwen", presets_file=str(presets_file)),
+                run_matrix.map_repo_to_preset_alias("unsloth/x570-llm", presets_file=str(presets_file)),
                 "Qwen3.8-27B-spec"
             )
             self.assertEqual(
@@ -681,7 +681,7 @@ hf-repo = PrefixRepo:latest
             )
             # Match full comma alias
             self.assertEqual(
-                run_matrix.map_repo_to_preset_alias("unsloth/locallama-qwen, local-qwen", presets_file=str(presets_file)),
+                run_matrix.map_repo_to_preset_alias("unsloth/local-llm, x570-llm", presets_file=str(presets_file)),
                 "Qwen3.8-27B-spec"
             )
 

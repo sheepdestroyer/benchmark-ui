@@ -199,14 +199,26 @@ ENDPOINTS_FILE = Path(os.environ.get("ENDPOINTS_FILE", HISTORY_DIR / "endpoints.
 
 DEFAULT_ENDPOINTS = [
     {
-        "name": "Local Llama Router",
-        "url": "http://127.0.0.1:8083",
+        "name": "x570-llm",
+        "url": "http://127.0.0.1:8087",
         "api_key": "",
         "is_default": True,
     },
     {
+        "name": "gx10-llm",
+        "url": "http://192.168.0.31:8080",
+        "api_key": "",
+        "is_default": False,
+    },
+    {
         "name": "Production LLM-Routing",
         "url": "https://llm-routing.vendeuvre.lan",
+        "api_key": "",
+        "is_default": False,
+    },
+    {
+        "name": "Local Llama Router",
+        "url": "http://127.0.0.1:8083",
         "api_key": "",
         "is_default": False,
     },
@@ -2166,7 +2178,7 @@ with tab_run:
 
         init_name = "" if is_new else (curr_ep["name"] if curr_ep else "")
         init_url = (
-            "http://127.0.0.1:8083" if is_new else (curr_ep["url"] if curr_ep else "")
+            "http://127.0.0.1:8087" if is_new else (curr_ep["url"] if curr_ep else "")
         )
         init_key = "" if is_new else (curr_ep.get("api_key", "") if curr_ep else "")
         init_def = (
@@ -2291,7 +2303,7 @@ with tab_run:
         if selected_endpoint == "Custom Endpoint...":
             new_endpoint = st.text_input(
                 "Endpoint URL",
-                value="http://127.0.0.1:8083",
+                value="http://127.0.0.1:8087",
                 key="runner_custom_url",
             )
             runner_api_key = st.text_input(
@@ -2305,9 +2317,9 @@ with tab_run:
                 (e for e in endpoints if e["name"] == selected_endpoint),
                 endpoints[0]
                 if endpoints
-                else {"url": "http://127.0.0.1:8083", "api_key": ""},
+                else {"url": "http://127.0.0.1:8087", "api_key": ""},
             )
-            new_endpoint = matched_ep.get("url", "http://127.0.0.1:8083")
+            new_endpoint = matched_ep.get("url", "http://127.0.0.1:8087")
             runner_api_key = matched_ep.get("api_key", "")
             st.text_input(
                 "Endpoint URL",
@@ -2338,7 +2350,7 @@ with tab_run:
         if available_models:
             new_model = st.selectbox("Model ID / Endpoint Alias", available_models)
         else:
-            new_model = st.text_input("Model ID / Endpoint Alias", value="Qwen3.6-27B")
+            new_model = st.text_input("Model ID / Endpoint Alias", value="x570-llm")
         st.button("🔄 Refresh Models")
     with col_r2:
         selected_tier = st.selectbox(

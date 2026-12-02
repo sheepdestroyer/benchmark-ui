@@ -55,7 +55,10 @@ def test_auth_headers_and_probe_json():
 
 def test_infer_host_and_quant():
     assert dt_mod._infer_host_profile("http://127.0.0.1:8083")[0] == "x570"
+    assert dt_mod._infer_host_profile("http://127.0.0.1:8087")[0] == "x570"
+    assert dt_mod._infer_host_profile("https://x570-llm.vendeuvre.lan")[0] == "x570"
     assert dt_mod._infer_host_profile("http://192.168.0.31:8080")[0] == "gx10"
+    assert dt_mod._infer_host_profile("https://gx10-llm.vendeuvre.lan")[0] == "gx10"
     assert dt_mod._infer_host_profile("http://10.0.0.5:8080") == (
         "10.0.0.5",
         "remote:10.0.0.5",
@@ -73,7 +76,7 @@ def test_infer_host_and_quant():
 def test_detect_engine_basalt_strata_llamacpp_and_unknown():
     basalt = dt_mod.detect_engine_from_endpoint(
         "http://192.168.0.31:8080",
-        "strata-qwen",
+        "gx10-llm",
         health_payload={
             "loaded": True,
             "max_context": 262144,
@@ -84,7 +87,7 @@ def test_detect_engine_basalt_strata_llamacpp_and_unknown():
         models_payload={
             "data": [
                 {"id": "other"},
-                {"id": "strata-qwen", "owned_by": "basalt"},
+                {"id": "gx10-llm", "owned_by": "basalt"},
             ]
         },
         props_payload={},
@@ -100,7 +103,7 @@ def test_detect_engine_basalt_strata_llamacpp_and_unknown():
 
     llama = dt_mod.detect_engine_from_endpoint(
         "http://127.0.0.1:8083",
-        "locallama-qwen",
+        "local-llm",
         health_payload={},
         models_payload={
             "data": [

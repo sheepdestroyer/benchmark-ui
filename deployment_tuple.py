@@ -74,9 +74,9 @@ def _probe_json(
 def _infer_host_profile(endpoint: str) -> tuple[str, str]:
     parsed = urlparse(endpoint)
     host = parsed.hostname or "unknown"
-    if host in {"127.0.0.1", "localhost", "::1"}:
+    if host in {"127.0.0.1", "localhost", "::1", "x570-llm.vendeuvre.lan"}:
         return "x570", "Dual RTX 3090 48GB NVLink + Ryzen 9 5950X"
-    if host == "192.168.0.31":
+    if host in {"192.168.0.31", "gx10-llm.vendeuvre.lan"}:
         return "gx10", "DGX Spark / Asus Ascend GX10 GB10 sm_121"
     return host, f"remote:{host}"
 
