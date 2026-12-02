@@ -1424,7 +1424,7 @@ class TestRunSuiteUnifiedProfile(unittest.TestCase):
                 "--endpoint",
                 "http://192.168.0.31:8080",
                 "--model",
-                "strata-qwen",
+                "gx10-llm",
                 "--profile",
                 "quick",
                 "--engine",
@@ -1440,7 +1440,7 @@ class TestRunSuiteUnifiedProfile(unittest.TestCase):
 
             fake_dt = DeploymentTuple(
                 engine="basalt",
-                model_alias="strata-qwen",
+                model_alias="gx10-llm",
                 weight_quant="NVFP4-DQ8",
                 kv_quant="int8",
                 routing_mode="resident_experts",
@@ -1450,7 +1450,7 @@ class TestRunSuiteUnifiedProfile(unittest.TestCase):
             )
             fake_dt_none_slots = DeploymentTuple(
                 engine="strata",
-                model_alias="strata-qwen",
+                model_alias="x570-llm",
                 weight_quant="UD-Q4_K_XL",
                 kv_quant="int8",
                 parallel_slots=None,

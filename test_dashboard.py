@@ -391,7 +391,7 @@ parallel = 2
         cp.read_string("""
 [qwen-profile]
 hf-repo = unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
-alias = unsloth/locallama-qwen, local-qwen
+alias = unsloth/local-llm, x570-llm
 
 [plain-profile]
 hf-repo = PlainModel-GGUF:latest
@@ -430,11 +430,11 @@ hf-repo = org/foo
             )
             # 6. Alias normalization: query has no prefix, alias has prefix
             self.assertEqual(
-                dashboard.map_repo_to_preset_alias("locallama-qwen"), "qwen-profile"
+                dashboard.map_repo_to_preset_alias("local-llm"), "qwen-profile"
             )
             # 7. Alias normalization: query has prefix, alias has no prefix
             self.assertEqual(
-                dashboard.map_repo_to_preset_alias("unsloth/local-qwen"), "qwen-profile"
+                dashboard.map_repo_to_preset_alias("unsloth/x570-llm"), "qwen-profile"
             )
             # 8. Single alias with prefix
             self.assertEqual(
@@ -2084,7 +2084,7 @@ class TestModelRetrieval(unittest.TestCase):
             "data": [
                 {"id": "unsloth/Qwen3.6-27B-GGUF:Q4_K_XL"},
                 {"id": "unsloth/Qwen3.6-27B-GGUF:Q4_K_S"},
-                {"id": "locallama-qwen-hass"},
+                {"id": "local-llm-hass"},
             ]
         }
         with patch.object(
@@ -2095,7 +2095,7 @@ class TestModelRetrieval(unittest.TestCase):
         self.assertEqual(
             models,
             [
-                "locallama-qwen-hass",
+                "local-llm-hass",
                 "unsloth/Qwen3.6-27B-GGUF:Q4_K_S",
                 "unsloth/Qwen3.6-27B-GGUF:Q4_K_XL",
             ],
@@ -2266,12 +2266,19 @@ class TestEndpointsPersistence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             endpoints_file = Path(tmp_dir) / "sub" / "endpoints.json"
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
-            self.assertEqual(eps[0]["name"], "Local Llama Router")
-            self.assertEqual(eps[0]["url"], "http://127.0.0.1:8083")
+            self.assertEqual(len(eps), 4)
+            self.assertEqual(eps[0]["name"], "x570-llm")
+            self.assertEqual(eps[0]["url"], "http://127.0.0.1:8087")
             self.assertTrue(eps[0]["is_default"])
-            self.assertEqual(eps[1]["name"], "Production LLM-Routing")
+            self.assertEqual(eps[1]["name"], "gx10-llm")
+            self.assertEqual(eps[1]["url"], "http://192.168.0.31:8080")
             self.assertFalse(eps[1]["is_default"])
+            self.assertEqual(eps[2]["name"], "Production LLM-Routing")
+            self.assertEqual(eps[2]["url"], "https://llm-routing.vendeuvre.lan")
+            self.assertFalse(eps[2]["is_default"])
+            self.assertEqual(eps[3]["name"], "Local Llama Router")
+            self.assertEqual(eps[3]["url"], "http://127.0.0.1:8083")
+            self.assertFalse(eps[3]["is_default"])
             self.assertTrue(endpoints_file.exists())
 
     def test_load_endpoints_loads_existing_file(self):
@@ -2300,8 +2307,8 @@ class TestEndpointsPersistence(unittest.TestCase):
                 f.write("{invalid json: corrupt")
 
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
-            self.assertEqual(eps[0]["name"], "Local Llama Router")
+            self.assertEqual(len(eps), 4)
+            self.assertEqual(eps[0]["name"], "x570-llm")
 
     def test_load_endpoints_empty_file_handling(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2310,8 +2317,8 @@ class TestEndpointsPersistence(unittest.TestCase):
                 f.write("   \n")
 
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
-            self.assertEqual(eps[0]["name"], "Local Llama Router")
+            self.assertEqual(len(eps), 4)
+            self.assertEqual(eps[0]["name"], "x570-llm")
 
     def test_load_endpoints_non_list_json(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2320,7 +2327,7 @@ class TestEndpointsPersistence(unittest.TestCase):
                 json.dump({"error": "not a list"}, f)
 
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
+            self.assertEqual(len(eps), 4)
 
     def test_load_endpoints_missing_fields_and_filtering(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2351,7 +2358,7 @@ class TestEndpointsPersistence(unittest.TestCase):
                 json.dump([{"invalid": 1}, {"bad": 2}], f)
 
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
+            self.assertEqual(len(eps), 4)
 
     def test_save_endpoints_atomic_write_and_persistence(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -2396,11 +2403,11 @@ class TestEndpointsPersistence(unittest.TestCase):
                 is_default=True,
                 file_path=endpoints_file,
             )
-            self.assertEqual(len(eps), 3)
+            self.assertEqual(len(eps), 5)
             new_ep = next(e for e in eps if e["name"] == "New Endpoint")
             self.assertTrue(new_ep["is_default"])
             # Old default should be unset
-            old_def = next(e for e in eps if e["name"] == "Local Llama Router")
+            old_def = next(e for e in eps if e["name"] == "x570-llm")
             self.assertFalse(old_def["is_default"])
 
             with self.assertRaisesRegex(ValueError, "already exists"):
@@ -2418,7 +2425,7 @@ class TestEndpointsPersistence(unittest.TestCase):
             dashboard.load_endpoints(endpoints_file)
 
             updated = dashboard.update_endpoint(
-                "Local Llama Router",
+                "x570-llm",
                 "Renamed Router",
                 "http://127.0.0.1:8095",
                 "new-key",
@@ -2427,7 +2434,7 @@ class TestEndpointsPersistence(unittest.TestCase):
             )
             names = [e["name"] for e in updated]
             self.assertIn("Renamed Router", names)
-            self.assertNotIn("Local Llama Router", names)
+            self.assertNotIn("x570-llm", names)
 
             with self.assertRaisesRegex(ValueError, "not found"):
                 dashboard.update_endpoint(
@@ -2479,18 +2486,19 @@ class TestEndpointsPersistence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             endpoints_file = Path(tmp_dir) / "endpoints.json"
             eps = dashboard.load_endpoints(endpoints_file)
-            self.assertEqual(len(eps), 2)
+            self.assertEqual(len(eps), 4)
 
             with self.assertRaisesRegex(ValueError, "not found"):
                 dashboard.delete_endpoint("NonExistent", file_path=endpoints_file)
 
-            remaining = dashboard.delete_endpoint(
-                "Local Llama Router", file_path=endpoints_file
-            )
-            self.assertEqual(len(remaining), 1)
-            self.assertEqual(remaining[0]["name"], "Production LLM-Routing")
-            # Since default was deleted, remaining becomes default
+            remaining = dashboard.delete_endpoint("x570-llm", file_path=endpoints_file)
+            self.assertEqual(len(remaining), 3)
+            self.assertEqual(remaining[0]["name"], "gx10-llm")
+            # Since default was deleted, remaining first becomes default
             self.assertTrue(remaining[0]["is_default"])
+
+            dashboard.delete_endpoint("gx10-llm", file_path=endpoints_file)
+            dashboard.delete_endpoint("Local Llama Router", file_path=endpoints_file)
 
             with self.assertRaisesRegex(ValueError, "Cannot delete the only"):
                 dashboard.delete_endpoint(
@@ -3127,7 +3135,7 @@ class TestDashboardContextTiersAndMaxTokens(unittest.TestCase):
                     "max_context": 262144,
                 },
                 "model_settings": {
-                    "profile_alias": "strata-qwen",
+                    "profile_alias": "gx10-llm",
                     "base_quantization": "NVFP4-DQ8",
                     "kv_cache_quant": "int8",
                 },

@@ -353,7 +353,7 @@ flash-attn = true
 
 [Qwen3.8-27B-spec]
 hf-repo = unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
-alias = unsloth/locallama-qwen, local-qwen
+alias = unsloth/local-llm, x570-llm
 
 [PlainSection]
 hf-repo = PlainRepo:latest
@@ -404,14 +404,14 @@ hf-repo = PrefixRepo:latest
             # 6. Alias normalization: query has no prefix, alias has prefix
             self.assertEqual(
                 map_repo_to_preset_alias(
-                    "locallama-qwen", presets_file=str(presets_file)
+                    "local-llm", presets_file=str(presets_file)
                 ),
                 "Qwen3.8-27B-spec",
             )
             # 7. Alias normalization: query has prefix, alias has no prefix
             self.assertEqual(
                 map_repo_to_preset_alias(
-                    "unsloth/local-qwen", presets_file=str(presets_file)
+                    "unsloth/x570-llm", presets_file=str(presets_file)
                 ),
                 "Qwen3.8-27B-spec",
             )
