@@ -238,6 +238,8 @@ def test_grade_workspace_timeout(
 def test_math_helpers() -> None:
     assert bench.compute_cache_hit_ratio(0, 0) == 0.0
     assert bench.compute_cache_hit_ratio(200, 800) == 0.8
+    assert bench.compute_cache_hit_ratio(1000, 900, input_includes_cache=True) == 0.9
+    assert bench.compute_cache_hit_ratio(0, 0, input_includes_cache=True) == 0.0
 
     assert bench.estimate_pass_at_k(0, 0, 1) == 0.0
     assert bench.estimate_pass_at_k(3, 0, 1) == 0.0
@@ -332,30 +334,57 @@ def test_hermes_adapter_stream_json_and_fallbacks(
                     "tokens": {
                         "input": 200,
                         "output": 80,
-                        "cache_read": 200,
+                        "cache_read": 150,
                         "cache_write": 20,
-                        "total": 0,
+                        "total": 280,
                         "cost": 0.01,
                     },
                 }
             ),
         ]
     )
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(
-            args=a[0], returncode=0, stdout=ndjson, stderr=""
-        ),
-    )
-    res = bench.run_hermes_harness(tmp_path, "fix", "m1")
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd, *a, **k):
+        captured_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=ndjson, stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    res = bench.run_hermes_harness(tmp_path, "fix", "m1", toolsets="file,terminal")
+    assert "--toolsets" in captured_cmds[-1] and "file,terminal" in captured_cmds[-1]
     assert res.status == "ok"
     assert res.duration_s == 2.5
     assert res.text == "hello "
     assert res.turns == 1
+    assert res.input_tokens == 30
     assert res.total_tokens == 280
-    assert res.cache_hit_ratio == 0.5
+    assert res.cache_hit_ratio == 0.75
     assert res.cost_usd == 0.01
+
+    # Anthropic-style uncached input (total > input + output) does not double-subtract
+    anth_res = bench.parse_hermes_stream_output(
+        json.dumps(
+            {
+                "type": "result",
+                "exit_code": 0,
+                "text": "ok",
+                "tokens": {
+                    "input": 100,
+                    "output": 50,
+                    "cache_read": 900,
+                    "total": 1050,
+                },
+            }
+        ),
+        "",
+        0,
+        1.0,
+        "m1",
+    )
+    assert anth_res.input_tokens == 100
+    assert anth_res.cache_hit_ratio == 0.9
 
     err_res = bench.parse_hermes_stream_output(
         json.dumps({"type": "result", "exit_code": 1, "error": "failed"}),

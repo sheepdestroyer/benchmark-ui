@@ -589,12 +589,21 @@ def grade_workspace(
 # ---------------------------------------------------------------------------
 
 
-def compute_cache_hit_ratio(input_tokens: int, cache_read_tokens: int) -> float:
-    """Compute cache hit ratio cacheRead / (input + cacheRead) safely."""
-    denom = input_tokens + cache_read_tokens
+def compute_cache_hit_ratio(
+    input_tokens: int,
+    cache_read_tokens: int,
+    *,
+    input_includes_cache: bool = False,
+) -> float:
+    """Compute cache hit ratio safely across uncached-only and inclusive token conventions."""
+    denom = (
+        max(input_tokens, cache_read_tokens)
+        if input_includes_cache
+        else input_tokens + cache_read_tokens
+    )
     if denom <= 0:
         return 0.0
-    return round(cache_read_tokens / denom, 4)
+    return round(min(cache_read_tokens, denom) / denom, 4)
 
 
 def _safe_int(value: Any) -> int:
@@ -777,7 +786,10 @@ def parse_hermes_stream_output(
         out = _safe_int(tokens.get("output"))
         cache_r = _safe_int(tokens.get("cache_read"))
         cache_w = _safe_int(tokens.get("cache_write"))
-        total = _safe_int(tokens.get("total")) or (inp + out)
+        raw_total = _safe_int(tokens.get("total"))
+        input_includes_cache = raw_total <= 0 or raw_total <= inp + out
+        total = raw_total or (inp + out)
+        uncached_inp = max(0, inp - cache_r - cache_w) if input_includes_cache else inp
         cost = _safe_float(result_event.get("cost")) or _safe_float(tokens.get("cost"))
         dur_ms = result_event.get("duration_ms")
         dur_s = (
@@ -797,12 +809,14 @@ def parse_hermes_stream_output(
             model=model,
             status=status,
             duration_s=dur_s,
-            input_tokens=inp,
+            input_tokens=uncached_inp,
             output_tokens=out,
             cache_read_tokens=cache_r,
             cache_write_tokens=cache_w,
             total_tokens=total,
-            cache_hit_ratio=compute_cache_hit_ratio(inp, cache_r),
+            cache_hit_ratio=compute_cache_hit_ratio(
+                inp, cache_r, input_includes_cache=input_includes_cache
+            ),
             cost_usd=round(cost, 6),
             turns=turns,
             text=str(result_event.get("text") or "".join(text_chunks)),
@@ -832,6 +846,7 @@ def run_hermes_harness(
     timeout: float = DEFAULT_TIMEOUT,
     provider: str = DEFAULT_HERMES_PROVIDER,
     max_turns: int = DEFAULT_MAX_TURNS,
+    toolsets: str | None = None,
 ) -> HarnessResult:
     """Run one task via ``hermes chat`` one-shot stream-json mode."""
     cmd = [
@@ -851,6 +866,8 @@ def run_hermes_harness(
         "--max-turns",
         str(int(max_turns)),
     ]
+    if toolsets:
+        cmd.extend(["--toolsets", toolsets])
     proc, wall_s, err, exec_status = _exec_harness_command(
         cmd, cwd=workdir, timeout=timeout
     )
