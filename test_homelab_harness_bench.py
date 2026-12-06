@@ -481,6 +481,138 @@ def test_opencode_adapter_and_fallbacks(
     assert bench.run_opencode_harness(tmp_path, "fix", timeout=5).status == "timeout"
 
 
+def test_freehand_adapter_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'OTHER=1\nROUTER_API_KEY="secret-from-file"\n', encoding="utf-8"
+    )
+    monkeypatch.delenv("FREEHAND_API_KEY", raising=False)
+    monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+    assert bench._resolve_freehand_api_key(env_file) == "secret-from-file"
+
+    no_key_env_file = tmp_path / ".env.empty"
+    no_key_env_file.write_text("OTHER=1\n", encoding="utf-8")
+    assert bench._resolve_freehand_api_key(no_key_env_file) == ""
+
+    missing_env_file = tmp_path / "missing.env"
+    monkeypatch.setenv("ROUTER_ENV_FILE", str(missing_env_file))
+    assert bench._resolve_freehand_api_key() == ""
+
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_text("CERT", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "nonexistent.crt"))
+    empty_built = bench._build_freehand_env(tmp_path / "home", "")
+    assert "SSL_CERT_FILE" not in empty_built
+    assert "FREEHAND_API_KEY" not in empty_built
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+    monkeypatch.setenv("FREEHAND_API_KEY", "k-env")
+    assert bench._resolve_freehand_api_key() == "k-env"
+    built = bench._build_freehand_env(tmp_path / "home", "k-env")
+    assert built["FREEHAND_API_KEY"] == "k-env"
+    assert built["SSL_CERT_FILE"] == str(ca_file)
+
+    ndjson = "\n".join(
+        [
+            "banner",
+            json.dumps({"type": "session", "id": "s1"}),
+            json.dumps({"type": "text", "delta": "partial "}),
+            json.dumps({"type": "model_call", "turn": 1}),
+            json.dumps(
+                {
+                    "type": "result",
+                    "status": "done",
+                    "summary": "patched",
+                    "model": "local-llm",
+                    "usage": {
+                        "model_calls": 3,
+                        "input_tokens": 1000,
+                        "cached_tokens": 800,
+                        "cache_write_tokens": 0,
+                        "output_tokens": 200,
+                        "cost_usd": 0.001,
+                    },
+                }
+            ),
+        ]
+    )
+    captured_envs: list[dict[str, str] | None] = []
+
+    def fake_run(cmd, *a, **k):
+        captured_envs.append(k.get("env"))
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=ndjson, stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("FREEHAND_BIN", "/opt/freehand")
+    res = bench.run_freehand_harness(tmp_path, "fix", "local-llm")
+    assert res.status == "ok"
+    assert res.text == "patched"
+    assert res.turns == 3
+    assert res.cache_hit_ratio == 0.8
+    assert res.total_tokens == 1200
+    assert (
+        captured_envs[-1] is not None
+        and captured_envs[-1]["FREEHAND_API_KEY"] == "k-env"
+    )
+
+    err_res = bench.parse_freehand_output(
+        "\n".join(
+            [
+                json.dumps({"type": "error", "message": "upstream 502"}),
+                json.dumps({"type": "result", "status": "failed", "error": "aborted"}),
+            ]
+        ),
+        "",
+        1,
+        0.4,
+        "local-llm",
+    )
+    assert err_res.status == "error"
+    assert "upstream 502" in (err_res.error or "")
+
+    bad_status = bench.parse_freehand_output(
+        json.dumps({"type": "result", "status": "failed"}),
+        "bad stderr",
+        1,
+        0.4,
+        "local-llm",
+    )
+    assert bad_status.status == "error"
+    assert bad_status.error == "bad stderr"
+
+    plain_ok = bench.parse_freehand_output(
+        json.dumps({"type": "model_call", "turn": 1})
+        + "\n"
+        + json.dumps({"type": "text", "delta": "ok"}),
+        "",
+        0,
+        0.2,
+        "local-llm",
+    )
+    assert plain_ok.status == "ok"
+    assert plain_ok.turns == 1
+
+    plain_err = bench.parse_freehand_output("", "crash", 2, 0.2, "local-llm")
+    assert plain_err.status == "error"
+    assert plain_err.error == "crash"
+
+    monkeypatch.setattr(
+        subprocess, "run", MagicMock(side_effect=FileNotFoundError("freehand"))
+    )
+    assert bench.run_freehand_harness(tmp_path, "fix").status == "error"
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        MagicMock(side_effect=subprocess.TimeoutExpired(cmd="freehand", timeout=5)),
+    )
+    assert bench.run_freehand_harness(tmp_path, "fix", timeout=5).status == "timeout"
+
+
 def test_run_benchmark_suite_and_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -552,6 +684,11 @@ def test_run_benchmark_suite_and_cli(
         bench.HARNESS_ADAPTERS,
         "opencode",
         bench.HarnessSpec(name="opencode", runner=fake_runner),
+    )
+    monkeypatch.setitem(
+        bench.HARNESS_ADAPTERS,
+        "freehand",
+        bench.HarnessSpec(name="freehand", runner=fake_runner),
     )
     monkeypatch.setattr(
         bench,
