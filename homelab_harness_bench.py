@@ -1,4 +1,4 @@
-"""Local Homelab Agentic Coding Benchmark runner (pi, hermes, opencode)."""
+"""Local Homelab Agentic Coding Benchmark runner (pi, hermes, opencode, freehand)."""
 
 from __future__ import annotations
 
@@ -17,9 +17,12 @@ import time
 from typing import Any, Callable
 
 
-DEFAULT_HARNESSES = ("pi", "hermes", "opencode")
+DEFAULT_HARNESSES = ("pi", "hermes", "opencode", "freehand")
 DEFAULT_MODEL = "local-llm"
 DEFAULT_HERMES_PROVIDER = "custom:llm-routing.vendeuvre.lan"
+DEFAULT_FREEHAND_API_BASE = "https://llm-routing.vendeuvre.lan/v1"
+DEFAULT_FREEHAND_CA_BUNDLE = "/mnt/DATA/boy/prod/haproxy/certs/ca-bundle.crt"
+DEFAULT_ROUTER_ENV_FILE = "/mnt/DATA/boy/prod/LLM-Routing/.env"
 DEFAULT_MAX_TURNS = 30
 DEFAULT_LOCK_WAIT = 30
 DEFAULT_TIMEOUT = 300
@@ -623,7 +626,11 @@ def _safe_float(value: Any) -> float:
 
 
 def _exec_harness_command(
-    cmd: list[str], *, cwd: Path, timeout: float
+    cmd: list[str],
+    *,
+    cwd: Path,
+    timeout: float,
+    env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str] | None, float, str | None, str]:
     """Execute a harness CLI subprocess with clean timeout & missing-binary handling."""
     t0 = time.monotonic()
@@ -631,6 +638,7 @@ def _exec_harness_command(
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
+            env=env,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -980,10 +988,182 @@ def run_opencode_harness(
     )
 
 
+def _resolve_freehand_api_key(env_file: Path | None = None) -> str:
+    """Resolve an API key for FreeHand without touching unrelated secrets."""
+    for var in ("FREEHAND_API_KEY", "ROUTER_API_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    candidate = env_file or Path(
+        os.environ.get("ROUTER_ENV_FILE", DEFAULT_ROUTER_ENV_FILE)
+    )
+    if candidate.is_file():
+        for raw_line in candidate.read_text(
+            encoding="utf-8", errors="ignore"
+        ).splitlines():
+            line = raw_line.strip()
+            if line.startswith("ROUTER_API_KEY="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    return ""
+
+
+def _build_freehand_env(home_dir: Path, api_key: str) -> dict[str, str]:
+    """Build a minimal scrubbed environment for an isolated FreeHand run."""
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(home_dir),
+        "USER": os.environ.get("USER", "boy"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+    }
+    ca_bundle = os.environ.get("SSL_CERT_FILE", DEFAULT_FREEHAND_CA_BUNDLE)
+    if ca_bundle and Path(ca_bundle).is_file():
+        env["SSL_CERT_FILE"] = ca_bundle
+    if api_key:
+        env["FREEHAND_API_KEY"] = api_key
+    return env
+
+
+def parse_freehand_output(
+    stdout: str, stderr: str, returncode: int, wall_s: float, model: str
+) -> HarnessResult:
+    """Parse ``freehand -p --json`` NDJSON events with safe fallback."""
+    text_chunks: list[str] = []
+    result_event: dict[str, Any] | None = None
+    model_calls = 0
+    errors: list[str] = []
+
+    for event in _iter_json_events(stdout):
+        etype = event.get("type")
+        if etype == "text" and event.get("delta"):
+            text_chunks.append(str(event["delta"]))
+        elif etype == "model_call":
+            model_calls += 1
+        elif etype == "error":
+            errors.append(
+                str(event.get("error") or event.get("message") or "freehand error")
+            )
+        elif etype == "result":
+            result_event = event
+
+    if result_event is not None:
+        usage = (
+            result_event.get("usage")
+            if isinstance(result_event.get("usage"), dict)
+            else {}
+        )
+        inp = _safe_int(usage.get("input_tokens"))
+        out = _safe_int(usage.get("output_tokens"))
+        cache_r = _safe_int(usage.get("cached_tokens"))
+        cache_w = _safe_int(usage.get("cache_write_tokens"))
+        input_includes_cache = inp >= cache_r
+        uncached_inp = max(0, inp - cache_r - cache_w) if input_includes_cache else inp
+        total = uncached_inp + out + cache_r + cache_w
+        cost = _safe_float(usage.get("cost_usd"))
+        turns = _safe_int(usage.get("model_calls")) or model_calls
+        r_status = result_event.get("status")
+        err = result_event.get("error")
+        if err:
+            errors.append(str(err))
+        ok_status = r_status in (None, "done", "ok")
+        status = "ok" if returncode == 0 and not errors and ok_status else "error"
+        err_msg = (
+            "; ".join(errors)
+            if errors
+            else (
+                None
+                if status == "ok"
+                else (
+                    stderr.strip() or f"FreeHand status={r_status} (exit {returncode})"
+                )
+            )
+        )
+        return HarnessResult(
+            harness="freehand",
+            model=str(result_event.get("model") or model),
+            status=status,
+            duration_s=wall_s,
+            input_tokens=uncached_inp,
+            output_tokens=out,
+            cache_read_tokens=cache_r,
+            cache_write_tokens=cache_w,
+            total_tokens=total,
+            cache_hit_ratio=compute_cache_hit_ratio(
+                inp, cache_r, input_includes_cache=input_includes_cache
+            ),
+            cost_usd=round(cost, 6),
+            turns=turns,
+            text=str(result_event.get("summary") or "".join(text_chunks)),
+            error=err_msg,
+            exit_code=returncode,
+        )
+
+    status = "ok" if returncode == 0 and not errors else "error"
+    err_msg = (
+        "; ".join(errors)
+        if errors
+        else (None if status == "ok" else (stderr.strip() or f"Exit code {returncode}"))
+    )
+    return HarnessResult(
+        harness="freehand",
+        model=model,
+        status=status,
+        duration_s=wall_s,
+        turns=model_calls,
+        text="".join(text_chunks) if text_chunks else stdout.strip(),
+        error=err_msg,
+        exit_code=returncode,
+    )
+
+
+def run_freehand_harness(
+    workdir: Path,
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    api_base: str = DEFAULT_FREEHAND_API_BASE,
+) -> HarnessResult:
+    """Run one task via isolated ``freehand -p --json`` against LiteLLM/OpenAI."""
+    binary = os.environ.get("FREEHAND_BIN") or shutil.which("freehand") or "freehand"
+    api_key = _resolve_freehand_api_key()
+    with tempfile.TemporaryDirectory(prefix="freehand_home_") as tmp_home:
+        env = _build_freehand_env(Path(tmp_home), api_key)
+        cmd = [
+            binary,
+            "-p",
+            prompt,
+            "--json",
+            "--provider",
+            "openai-chat",
+            "--api-base",
+            api_base,
+            "--api-key-env",
+            "FREEHAND_API_KEY",
+            "--model",
+            model,
+        ]
+        proc, wall_s, err, exec_status = _exec_harness_command(
+            cmd, cwd=workdir, timeout=timeout, env=env
+        )
+    if proc is None:
+        return HarnessResult(
+            harness="freehand",
+            model=model,
+            status=exec_status,
+            duration_s=wall_s,
+            error=err,
+            exit_code=124 if exec_status == "timeout" else 127,
+        )
+    return parse_freehand_output(
+        proc.stdout, proc.stderr, proc.returncode, wall_s, model
+    )
+
+
 HARNESS_ADAPTERS: dict[str, HarnessSpec] = {
     "pi": HarnessSpec(name="pi", runner=run_pi_harness),
     "hermes": HarnessSpec(name="hermes", runner=run_hermes_harness),
     "opencode": HarnessSpec(name="opencode", runner=run_opencode_harness),
+    "freehand": HarnessSpec(name="freehand", runner=run_freehand_harness),
 }
 
 
@@ -1258,7 +1438,7 @@ def run_benchmark_suite(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Run local Homelab Agentic Coding Benchmark across pi, hermes, and opencode."
+        description="Run local Homelab Agentic Coding Benchmark across pi, hermes, opencode, and freehand."
     )
     parser.add_argument(
         "--tasks",
@@ -1268,7 +1448,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--harnesses",
         default="pi",
-        help="Comma-separated harnesses (pi, hermes, opencode) or 'all' (default: pi)",
+        help="Comma-separated harnesses (pi, hermes, opencode, freehand) or 'all' (default: pi)",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Model name/alias")
     parser.add_argument(
