@@ -10,5 +10,7 @@ __pycache__
 dist
 build
 jobs
+eval_fixtures
+benchmark_results
 matrix_*.log
 .github

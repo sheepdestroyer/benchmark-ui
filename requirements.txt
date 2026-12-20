@@ -2,3 +2,4 @@ streamlit>=1.68.0
 pandas
 plotly
 requests>=2.34.2
+pillow>=10.0.0
