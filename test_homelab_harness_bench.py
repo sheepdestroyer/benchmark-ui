@@ -343,10 +343,51 @@ def test_hermes_adapter_stream_json_and_fallbacks(
             ),
         ]
     )
+    # Verify isolated HERMES_HOME resolution & preparation
+    src_hermes = tmp_path / "live_hermes"
+    src_hermes.mkdir()
+    (src_hermes / "config.yaml").write_text("model: local-llm\n", encoding="utf-8")
+    (src_hermes / ".env").write_text("ROUTER_API_KEY=dummy\n", encoding="utf-8")
+    (src_hermes / "auth.json").write_text("{}\n", encoding="utf-8")
+    (src_hermes / "state.db").write_text(
+        "live-db-must-stay-untouched", encoding="utf-8"
+    )
+    (src_hermes / "tools").mkdir()
+    (src_hermes / "bin").mkdir()
+    (src_hermes / "installs").mkdir()
+
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    assert bench._resolve_hermes_source_home() == Path.home() / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(src_hermes))
+    assert bench._resolve_hermes_source_home() == src_hermes
+
+    # Missing source dir and partial source dir both succeed cleanly
+    empty_target = tmp_path / "iso_missing"
+    empty_target.mkdir()
+    bench._prepare_isolated_hermes_home(tmp_path / "does_not_exist", empty_target)
+    assert list(empty_target.iterdir()) == []
+
+    partial_src = tmp_path / "partial_hermes"
+    partial_src.mkdir()
+    partial_dst = tmp_path / "iso_partial"
+    partial_dst.mkdir()
+    bench._prepare_isolated_hermes_home(partial_src, partial_dst)
+    assert list(partial_dst.iterdir()) == []
+
     captured_cmds: list[list[str]] = []
+    captured_envs: list[dict[str, str] | None] = []
+    observed_entries: list[set[str]] = []
+    observed_modes: list[int] = []
 
     def fake_run(cmd, *a, **k):
         captured_cmds.append(list(cmd))
+        env = k.get("env")
+        captured_envs.append(env)
+        if env and "HERMES_HOME" in env:
+            iso = Path(env["HERMES_HOME"])
+            observed_entries.append({p.name for p in iso.iterdir()})
+            if (iso / "config.yaml").is_file():
+                observed_modes.append((iso / "config.yaml").stat().st_mode & 0o777)
         return subprocess.CompletedProcess(
             args=cmd, returncode=0, stdout=ndjson, stderr=""
         )
@@ -354,6 +395,20 @@ def test_hermes_adapter_stream_json_and_fallbacks(
     monkeypatch.setattr(subprocess, "run", fake_run)
     res = bench.run_hermes_harness(tmp_path, "fix", "m1", toolsets="file,terminal")
     assert "--toolsets" in captured_cmds[-1] and "file,terminal" in captured_cmds[-1]
+    assert captured_envs[-1] is not None
+    assert captured_envs[-1]["HERMES_HOME"] != str(src_hermes)
+    assert captured_envs[-1]["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
+    assert not Path(captured_envs[-1]["HERMES_HOME"]).exists()
+    assert observed_entries[-1] == {
+        "config.yaml",
+        ".env",
+        "auth.json",
+        "tools",
+        "bin",
+        "installs",
+    }
+    assert "state.db" not in observed_entries[-1]
+    assert observed_modes[-1] == 0o400
     assert res.status == "ok"
     assert res.duration_s == 2.5
     assert res.text == "hello "
@@ -538,9 +593,11 @@ def test_freehand_adapter_and_env(
             ),
         ]
     )
+    captured_cmds: list[list[str]] = []
     captured_envs: list[dict[str, str] | None] = []
 
     def fake_run(cmd, *a, **k):
+        captured_cmds.append(list(cmd))
         captured_envs.append(k.get("env"))
         return subprocess.CompletedProcess(
             args=cmd, returncode=0, stdout=ndjson, stderr=""
@@ -554,6 +611,9 @@ def test_freehand_adapter_and_env(
     assert res.turns == 3
     assert res.cache_hit_ratio == 0.8
     assert res.total_tokens == 1200
+    assert "--api-key-env" in captured_cmds[-1]
+    idx = captured_cmds[-1].index("--api-key-env")
+    assert captured_cmds[-1][idx + 1] == "FREEHAND_API_KEY"
     assert (
         captured_envs[-1] is not None
         and captured_envs[-1]["FREEHAND_API_KEY"] == "k-env"

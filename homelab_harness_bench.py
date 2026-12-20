@@ -846,6 +846,42 @@ def parse_hermes_stream_output(
     )
 
 
+_HERMES_COPY_FILES = ("config.yaml", ".env", "auth.json")
+_HERMES_SYMLINK_DIRS = ("tools", "bin", "installs")
+
+
+def _resolve_hermes_source_home() -> Path:
+    """Resolve the user's Hermes home directory without mutating it."""
+    configured = os.environ.get("HERMES_HOME", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".hermes"
+
+
+def _prepare_isolated_hermes_home(source_home: Path, target_home: Path) -> None:
+    """Populate an ephemeral HERMES_HOME with read-only config/auth copies and tool symlinks."""
+    if not source_home.is_dir():
+        return
+    for filename in _HERMES_COPY_FILES:
+        src = source_home / filename
+        if src.is_file():
+            dst = target_home / filename
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o400)
+    for dirname in _HERMES_SYMLINK_DIRS:
+        src = source_home / dirname
+        if src.is_dir():
+            os.symlink(src, target_home / dirname)
+
+
+def _build_hermes_env(hermes_home: Path) -> dict[str, str]:
+    """Build an isolated subprocess environment for Hermes benchmark runs."""
+    env = os.environ.copy()
+    env["HERMES_HOME"] = str(hermes_home)
+    env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+    return env
+
+
 def run_hermes_harness(
     workdir: Path,
     prompt: str,
@@ -855,8 +891,9 @@ def run_hermes_harness(
     provider: str = DEFAULT_HERMES_PROVIDER,
     max_turns: int = DEFAULT_MAX_TURNS,
     toolsets: str | None = None,
+    source_hermes_home: Path | None = None,
 ) -> HarnessResult:
-    """Run one task via ``hermes chat`` one-shot stream-json mode."""
+    """Run one task via ``hermes chat`` one-shot stream-json mode in an isolated HERMES_HOME."""
     cmd = [
         "hermes",
         "chat",
@@ -876,9 +913,14 @@ def run_hermes_harness(
     ]
     if toolsets:
         cmd.extend(["--toolsets", toolsets])
-    proc, wall_s, err, exec_status = _exec_harness_command(
-        cmd, cwd=workdir, timeout=timeout
-    )
+    src_home = source_hermes_home or _resolve_hermes_source_home()
+    with tempfile.TemporaryDirectory(prefix="hermes_home_") as tmp_home:
+        isolated_home = Path(tmp_home)
+        _prepare_isolated_hermes_home(src_home, isolated_home)
+        env = _build_hermes_env(isolated_home)
+        proc, wall_s, err, exec_status = _exec_harness_command(
+            cmd, cwd=workdir, timeout=timeout, env=env
+        )
     if proc is None:
         return HarnessResult(
             harness="hermes",

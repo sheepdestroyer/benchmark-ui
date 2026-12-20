@@ -14,5 +14,7 @@ jobs/
 *.log
 
 data/
+eval_fixtures/
+benchmark_results/
 history/endpoints.json
 history/archive_legacy/
