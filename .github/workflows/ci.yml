@@ -78,13 +78,13 @@ jobs:
 
       - name: Run Mypy Type Check
         run: |
-          .venv/bin/mypy eval_candidate.py build_eval_fixtures.py homelab_harness_bench.py spillover_bench.py bench_ocr.py bench_mrcr.py deployment_tuple.py utils.py
+          .venv/bin/mypy core scripts/sync_routing_snapshot.py eval_candidate.py build_eval_fixtures.py homelab_harness_bench.py spillover_bench.py bench_ocr.py bench_mrcr.py deployment_tuple.py utils.py
 
       - name: Run Pytest Suite with 100% Branch Coverage Gate
         env:
           COVERAGE_CORE: sysmon
         run: |
-          .venv/bin/pytest -n auto --dist worksteal --cov=eval_candidate --cov=build_eval_fixtures --cov=homelab_harness_bench --cov=spillover_bench --cov=bench_ocr --cov=bench_mrcr --cov=deployment_tuple --cov=utils --cov-branch --cov-fail-under=100 --cov-report=term-missing
+          .venv/bin/pytest -n auto --dist worksteal --cov=core --cov=scripts.sync_routing_snapshot --cov=eval_candidate --cov=build_eval_fixtures --cov=homelab_harness_bench --cov=spillover_bench --cov=bench_ocr --cov=bench_mrcr --cov=deployment_tuple --cov=utils --cov-branch --cov-fail-under=100 --cov-report=term-missing
 
   ci-gate:
     name: ci-gate
