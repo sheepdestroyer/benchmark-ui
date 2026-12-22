@@ -69,7 +69,7 @@ python3 scripts/sync_routing_snapshot.py \
 - **Storage**:
   - `/mnt/DATA/boy/prod/benchmark-ui/data/history:/app/history:Z` — container writes (`evals/`, `endpoints.json` `0600`, drag-and-drop imports, read-only legacy `run_*.json` archive)
   - `/mnt/DATA/boy/prod/benchmark-ui/data/snapshots:/app/snapshots:ro,z` — host CLI snapshot exports (`evals/`, `harness/`, `routing/`)
-- **Optional Read-Only Telemetry Env**: `EnvironmentFile=-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env` (`LANGFUSE_HOST`, `LANGFUSE_READ_PUBLIC_KEY`, `LANGFUSE_READ_SECRET_KEY`, `LLM_ROUTING_URL`)
+- **Optional Read-Only Telemetry Env**: `EnvironmentFile=/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env` (`LANGFUSE_HOST`, `LANGFUSE_READ_PUBLIC_KEY`, `LANGFUSE_READ_SECRET_KEY`, `LLM_ROUTING_URL`)
 - **Ingress**: `127.0.0.1:8501` behind HAProxy (`https://benchmark.vendeuvre.lan`), central CA bundle `:ro,z`, and `log-priority-splitter.sh:ro,z`.
 
 ## Local Development & CI Quality Gates

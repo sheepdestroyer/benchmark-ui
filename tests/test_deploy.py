@@ -371,7 +371,7 @@ def test_quadlet_snapshots_volume_and_langfuse_read_env():
         "/mnt/DATA/boy/prod/benchmark-ui/data/snapshots:/app/snapshots:ro,z"
         in container["Volume"]
     )
-    assert "-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env" in container.get(
+    assert "/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env" in container.get(
         "EnvironmentFile", []
     )
     env_vars = container.get("Environment", [])
