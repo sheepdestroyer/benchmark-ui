@@ -15,7 +15,7 @@ Volume=/mnt/DATA/boy/prod/benchmark-ui/data/history:/app/history:Z
 Volume=/mnt/DATA/boy/prod/benchmark-ui/data/snapshots:/app/snapshots:ro,z
 Volume=/mnt/DATA/boy/prod/haproxy/certs/ca-bundle.crt:/etc/ssl/certs/ca-bundle.crt:ro,z
 Volume=/mnt/DATA/boy/prod/infra/bin/log-priority-splitter.sh:/usr/local/bin/log-priority-splitter.sh:ro,z
-EnvironmentFile=-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env
+EnvironmentFile=/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env
 Environment=STREAMLIT_SERVER_PORT=8501
 Environment=STREAMLIT_SERVER_ADDRESS=0.0.0.0
 Environment=STREAMLIT_SERVER_HEADLESS=true
