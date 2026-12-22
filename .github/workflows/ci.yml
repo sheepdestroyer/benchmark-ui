@@ -78,7 +78,7 @@ jobs:
 
       - name: Run Mypy Type Check
         run: |
-          .venv/bin/mypy core scripts/sync_routing_snapshot.py eval_candidate.py build_eval_fixtures.py homelab_harness_bench.py spillover_bench.py bench_ocr.py bench_mrcr.py deployment_tuple.py utils.py
+          .venv/bin/mypy dashboard.py ui core scripts/sync_routing_snapshot.py eval_candidate.py build_eval_fixtures.py homelab_harness_bench.py spillover_bench.py bench_ocr.py bench_mrcr.py deployment_tuple.py utils.py
 
       - name: Run Pytest Suite with 100% Branch Coverage Gate
         env:
