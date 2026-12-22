@@ -81,6 +81,7 @@ def stream_spillover_request(
     *,
     timeout: float = 180.0,
     api_key: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute one streaming chat completion and capture TTFT, usage, and host split."""
     url = f"{endpoint.rstrip('/')}/v1/chat/completions"
@@ -89,6 +90,8 @@ def stream_spillover_request(
     body.setdefault("stream_options", {"include_usage": True})
     headers = auth_headers(api_key)
     headers["Accept"] = "text/event-stream"
+    if session_id:
+        headers["x-session-id"] = session_id
 
     t0 = time.perf_counter()
     ttft: float | None = None
@@ -242,8 +245,9 @@ def run_concurrency_cell(
                 },
                 timeout=timeout,
                 api_key=api_key,
+                session_id=f"{salt_base}-w{idx}",
             )
-            for prompt in prompts
+            for idx, prompt in enumerate(prompts)
         ]
         outcomes = [f.result() for f in futures]
     makespan = round(time.perf_counter() - t_start, 4)
