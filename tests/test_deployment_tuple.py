@@ -57,6 +57,7 @@ def test_infer_host_and_quant():
     assert dt_mod._infer_host_profile("http://127.0.0.1:8083")[0] == "x570"
     assert dt_mod._infer_host_profile("http://127.0.0.1:8087")[0] == "x570"
     assert dt_mod._infer_host_profile("https://x570-llm.vendeuvre.lan")[0] == "x570"
+    assert dt_mod._infer_host_profile("https://llama.vendeuvre.lan")[0] == "x570"
     assert dt_mod._infer_host_profile("http://192.168.0.31:8080")[0] == "gx10"
     assert dt_mod._infer_host_profile("https://gx10-llm.vendeuvre.lan")[0] == "gx10"
     assert dt_mod._infer_host_profile("http://10.0.0.5:8080") == (

@@ -2,15 +2,18 @@ FROM python:3.15-slim
 
 WORKDIR /app
 
-# Install system dependencies for benchmark scripts and health checks
+# Install system dependencies for OCR fixture fonts, bash helpers, and health checks
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     curl \
-    jq \
+    fonts-dejavu-core \
+    fonts-ipafont-gothic \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN uv pip install --system --no-cache --compile-bytecode -r requirements.txt
 
 COPY . .
 

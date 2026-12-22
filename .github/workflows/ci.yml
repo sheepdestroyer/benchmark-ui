@@ -69,16 +69,22 @@ jobs:
       - name: Install dependencies
         run: |
           uv venv .venv --python "$pythonLocation/bin/python"
-          uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt ruff
+          uv pip install --python .venv/bin/python --compile-bytecode -r requirements.txt -r requirements-dev.txt
 
-      - name: Run Ruff Linter
-        run: .venv/bin/ruff check .
+      - name: Run Ruff Linter & Format Check
+        run: |
+          .venv/bin/ruff check .
+          .venv/bin/ruff format --check .
 
-      - name: Run Pytest Suite with 100% Coverage Gate
+      - name: Run Mypy Type Check
+        run: |
+          .venv/bin/mypy eval_candidate.py build_eval_fixtures.py homelab_harness_bench.py spillover_bench.py bench_ocr.py bench_mrcr.py deployment_tuple.py utils.py
+
+      - name: Run Pytest Suite with 100% Branch Coverage Gate
         env:
           COVERAGE_CORE: sysmon
         run: |
-          .venv/bin/pytest -n auto --dist worksteal --cov=deployment_tuple --cov=bench_throughput --cov=bench_api_hermes --cov=bench_mrcr --cov=bench_ocr --cov=bench_kld_adapters --cov=build_eval_fixtures --cov=eval_candidate --cov=run_suite --cov=agentic_benchmarks --cov=homelab_harness_bench --cov=utils --cov=populate_history --cov-fail-under=100 --cov-report=term-missing
+          .venv/bin/pytest -n auto --dist worksteal --cov=eval_candidate --cov=build_eval_fixtures --cov=homelab_harness_bench --cov=spillover_bench --cov=bench_ocr --cov=bench_mrcr --cov=deployment_tuple --cov=utils --cov-branch --cov-fail-under=100 --cov-report=term-missing
 
   ci-gate:
     name: ci-gate

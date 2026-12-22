@@ -6,11 +6,21 @@ import pytest
 
 from utils import (
     CONTEXT_TIERS,
+    auth_headers,
     parse_context_tokens,
     redact_cli_args,
     validate_endpoint_url,
     validate_model_name,
 )
+
+
+def test_auth_headers():
+    assert auth_headers(None) == {"Content-Type": "application/json"}
+    assert auth_headers("   ") == {"Content-Type": "application/json"}
+    assert auth_headers(" tok-abc ") == {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tok-abc",
+    }
 
 
 def test_validate_endpoint_url_valid():

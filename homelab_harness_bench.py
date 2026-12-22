@@ -17,10 +17,12 @@ import time
 from typing import Any, Callable
 
 
-DEFAULT_HARNESSES = ("pi", "hermes", "opencode", "freehand")
+HARNESS_BENCH_SCHEMA_VERSION = "harness-bench-v2"
+DEFAULT_HARNESSES = ("pi", "hermes", "opencode", "freehand", "goose")
 DEFAULT_MODEL = "local-llm"
 DEFAULT_HERMES_PROVIDER = "custom:llm-routing.vendeuvre.lan"
 DEFAULT_FREEHAND_API_BASE = "https://llm-routing.vendeuvre.lan/v1"
+DEFAULT_GOOSE_API_HOST = "https://llm-routing.vendeuvre.lan"
 DEFAULT_FREEHAND_CA_BUNDLE = "/mnt/DATA/boy/prod/haproxy/certs/ca-bundle.crt"
 DEFAULT_ROUTER_ENV_FILE = "/mnt/DATA/boy/prod/LLM-Routing/.env"
 DEFAULT_MAX_TURNS = 30
@@ -671,7 +673,8 @@ def parse_pi_envelope(
         try:
             env = json.loads(stripped)
             if isinstance(env, dict) and "status" in env:
-                usage = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+                raw_usage = env.get("usage")
+                usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
                 inp = _safe_int(usage.get("input"))
                 out = _safe_int(usage.get("output"))
                 cache_r = _safe_int(usage.get("cacheRead"))
@@ -785,11 +788,8 @@ def parse_hermes_stream_output(
             result_event = event
 
     if result_event is not None:
-        tokens = (
-            result_event.get("tokens")
-            if isinstance(result_event.get("tokens"), dict)
-            else {}
-        )
+        raw_tokens = result_event.get("tokens")
+        tokens: dict[str, Any] = raw_tokens if isinstance(raw_tokens, dict) else {}
         inp = _safe_int(tokens.get("input"))
         out = _safe_int(tokens.get("output"))
         cache_r = _safe_int(tokens.get("cache_read"))
@@ -949,7 +949,8 @@ def parse_opencode_output(
     errors: list[str] = []
 
     for event in _iter_json_events(stdout):
-        part = event.get("part") if isinstance(event.get("part"), dict) else {}
+        raw_part = event.get("part")
+        part: dict[str, Any] = raw_part if isinstance(raw_part, dict) else {}
         etype = event.get("type")
         if etype == "text":
             txt = part.get("text") or event.get("text")
@@ -968,9 +969,8 @@ def parse_opencode_output(
             if isinstance(tokens, dict):
                 inp += _safe_int(tokens.get("input"))
                 out += _safe_int(tokens.get("output"))
-                cache = (
-                    tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-                )
+                raw_cache = tokens.get("cache")
+                cache: dict[str, Any] = raw_cache if isinstance(raw_cache, dict) else {}
                 cache_r += _safe_int(cache.get("read")) or _safe_int(
                     tokens.get("cache_read")
                 )
@@ -1088,11 +1088,8 @@ def parse_freehand_output(
             result_event = event
 
     if result_event is not None:
-        usage = (
-            result_event.get("usage")
-            if isinstance(result_event.get("usage"), dict)
-            else {}
-        )
+        raw_usage = result_event.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
         inp = _safe_int(usage.get("input_tokens"))
         out = _safe_int(usage.get("output_tokens"))
         cache_r = _safe_int(usage.get("cached_tokens"))
@@ -1201,11 +1198,180 @@ def run_freehand_harness(
     )
 
 
+def _resolve_goose_api_key(env_file: Path | None = None) -> str:
+    """Resolve an API key for Goose from env vars or the router .env file."""
+    for var in ("GOOSE_API_KEY", "OPENAI_API_KEY", "ROUTER_API_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    return _resolve_freehand_api_key(env_file)
+
+
+def _build_goose_env(
+    home_dir: Path,
+    api_key: str,
+    *,
+    model: str,
+    api_host: str,
+) -> dict[str, str]:
+    """Build an isolated subprocess environment for Goose CLI benchmark runs."""
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(home_dir),
+        "XDG_CONFIG_HOME": str(home_dir / ".config"),
+        "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
+        "XDG_STATE_HOME": str(home_dir / ".local" / "state"),
+        "USER": os.environ.get("USER", "boy"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "GOOSE_PROVIDER": "openai",
+        "GOOSE_MODEL": model,
+        "OPENAI_HOST": api_host.rstrip("/"),
+        "OPENAI_BASE_PATH": "v1/chat/completions",
+    }
+    ca_bundle = os.environ.get("SSL_CERT_FILE", DEFAULT_FREEHAND_CA_BUNDLE)
+    if ca_bundle and Path(ca_bundle).is_file():
+        env["SSL_CERT_FILE"] = ca_bundle
+        env["REQUESTS_CA_BUNDLE"] = ca_bundle
+    if api_key:
+        env["OPENAI_API_KEY"] = api_key
+    return env
+
+
+def parse_goose_output(
+    stdout: str, stderr: str, returncode: int, wall_s: float, model: str
+) -> HarnessResult:
+    """Parse ``goose run --output-format stream-json`` NDJSON events with safe fallback."""
+    assistant_ids: set[str] = set()
+    turn_transitions = 0
+    last_role: str | None = None
+    text_chunks: list[str] = []
+    errors: list[str] = []
+    complete_event: dict[str, Any] | None = None
+
+    for event in _iter_json_events(stdout):
+        etype = event.get("type")
+        if etype == "message":
+            msg = event.get("message")
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            mid = msg.get("id")
+            if role == "assistant":
+                if isinstance(mid, str) and mid:
+                    assistant_ids.add(mid)
+                if last_role != "assistant":
+                    turn_transitions += 1
+            if isinstance(role, str):
+                last_role = role
+            content = msg.get("content")
+            if isinstance(content, list):
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    itype = item.get("type")
+                    if itype == "text" and item.get("text"):
+                        text_chunks.append(str(item["text"]))
+                    elif itype == "error":
+                        errors.append(str(item.get("message") or item))
+        elif etype == "error":
+            errors.append(
+                str(event.get("error") or event.get("message") or "goose error")
+            )
+        elif etype == "complete":
+            complete_event = event
+
+    turns = len(assistant_ids) if assistant_ids else turn_transitions
+    inp = _safe_int(complete_event.get("input_tokens")) if complete_event else 0
+    out = _safe_int(complete_event.get("output_tokens")) if complete_event else 0
+    cache_r = (
+        _safe_int(complete_event.get("cache_read_input_tokens"))
+        if complete_event
+        else 0
+    )
+    cache_w = (
+        _safe_int(complete_event.get("cache_write_input_tokens"))
+        if complete_event
+        else 0
+    )
+    raw_total = _safe_int(complete_event.get("total_tokens")) if complete_event else 0
+    cost = _safe_float(complete_event.get("cost_usd")) if complete_event else 0.0
+    input_includes_cache = inp >= cache_r
+    uncached_inp = max(0, inp - cache_r - cache_w) if input_includes_cache else inp
+    total = raw_total or (uncached_inp + out + cache_r + cache_w)
+
+    status = "ok" if returncode == 0 and not errors else "error"
+    err_msg = (
+        "; ".join(errors)
+        if errors
+        else (None if status == "ok" else (stderr.strip() or f"Exit code {returncode}"))
+    )
+    return HarnessResult(
+        harness="goose",
+        model=model,
+        status=status,
+        duration_s=wall_s,
+        input_tokens=uncached_inp,
+        output_tokens=out,
+        cache_read_tokens=cache_r,
+        cache_write_tokens=cache_w,
+        total_tokens=total,
+        cache_hit_ratio=compute_cache_hit_ratio(
+            inp, cache_r, input_includes_cache=input_includes_cache
+        ),
+        cost_usd=round(cost, 6),
+        turns=turns,
+        text="".join(text_chunks) if text_chunks else stdout.strip(),
+        error=err_msg,
+        exit_code=returncode,
+    )
+
+
+def run_goose_harness(
+    workdir: Path,
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
+    max_turns: int = DEFAULT_MAX_TURNS,
+    api_host: str = DEFAULT_GOOSE_API_HOST,
+) -> HarnessResult:
+    """Run one task via isolated ``goose run --output-format stream-json``."""
+    binary = os.environ.get("GOOSE_BIN") or shutil.which("goose") or "goose"
+    api_key = _resolve_goose_api_key()
+    with tempfile.TemporaryDirectory(prefix="goose_home_") as tmp_home:
+        env = _build_goose_env(Path(tmp_home), api_key, model=model, api_host=api_host)
+        cmd = [
+            binary,
+            "run",
+            "--no-session",
+            "--output-format",
+            "stream-json",
+            "--max-turns",
+            str(int(max_turns)),
+            "-t",
+            prompt,
+        ]
+        proc, wall_s, err, exec_status = _exec_harness_command(
+            cmd, cwd=workdir, timeout=timeout, env=env
+        )
+    if proc is None:
+        return HarnessResult(
+            harness="goose",
+            model=model,
+            status=exec_status,
+            duration_s=wall_s,
+            error=err,
+            exit_code=124 if exec_status == "timeout" else 127,
+        )
+    return parse_goose_output(proc.stdout, proc.stderr, proc.returncode, wall_s, model)
+
+
 HARNESS_ADAPTERS: dict[str, HarnessSpec] = {
     "pi": HarnessSpec(name="pi", runner=run_pi_harness),
     "hermes": HarnessSpec(name="hermes", runner=run_hermes_harness),
     "opencode": HarnessSpec(name="opencode", runner=run_opencode_harness),
     "freehand": HarnessSpec(name="freehand", runner=run_freehand_harness),
+    "goose": HarnessSpec(name="goose", runner=run_goose_harness),
 }
 
 
@@ -1330,7 +1496,7 @@ def record_langfuse_results(
         return {"recorded": False, "reason": "LANGFUSE_PUBLIC_KEY/SECRET_KEY not set"}
 
     try:
-        from langfuse import Langfuse  # type: ignore[import-not-found]
+        from langfuse import Langfuse
     except ImportError:
         return {"recorded": False, "reason": "langfuse package not installed"}
 
@@ -1422,6 +1588,8 @@ def run_benchmark_suite(
                     elif harness_name == "hermes":
                         kwargs["provider"] = hermes_provider
                         kwargs["max_turns"] = max_turns
+                    elif harness_name == "goose":
+                        kwargs["max_turns"] = max_turns
 
                     h_res = adapter.runner(ws.repo_dir, task.prompt, model, **kwargs)
                     g_res = grade_workspace(ws.repo_dir, ws.verifier_dir)
@@ -1454,6 +1622,7 @@ def run_benchmark_suite(
             temp_ctx.cleanup()
 
     payload: dict[str, Any] = {
+        "schema_version": HARNESS_BENCH_SCHEMA_VERSION,
         "metadata": {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "model": model,
@@ -1480,7 +1649,7 @@ def run_benchmark_suite(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Run local Homelab Agentic Coding Benchmark across pi, hermes, opencode, and freehand."
+        description="Run local Homelab Agentic Coding Benchmark across pi, hermes, opencode, freehand, and goose."
     )
     parser.add_argument(
         "--tasks",
@@ -1490,7 +1659,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--harnesses",
         default="pi",
-        help="Comma-separated harnesses (pi, hermes, opencode, freehand) or 'all' (default: pi)",
+        help="Comma-separated harnesses (pi, hermes, opencode, freehand, goose) or 'all' (default: pi)",
     )
     parser.add_argument("--model", default=DEFAULT_MODEL, help="Model name/alias")
     parser.add_argument(

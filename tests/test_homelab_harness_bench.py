@@ -673,6 +673,174 @@ def test_freehand_adapter_and_env(
     assert bench.run_freehand_harness(tmp_path, "fix", timeout=5).status == "timeout"
 
 
+def test_goose_adapter_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text('ROUTER_API_KEY="goose-from-file"\n', encoding="utf-8")
+    monkeypatch.delenv("GOOSE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("FREEHAND_API_KEY", raising=False)
+    assert bench._resolve_goose_api_key(env_file) == "goose-from-file"
+
+    monkeypatch.setenv("GOOSE_API_KEY", "g-key")
+    assert bench._resolve_goose_api_key() == "g-key"
+
+    ca_file = tmp_path / "ca.crt"
+    ca_file.write_text("CERT", encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.crt"))
+    bare_env = bench._build_goose_env(
+        tmp_path / "h1",
+        "",
+        model="local-llm",
+        api_host="https://llm-routing.vendeuvre.lan/",
+    )
+    assert "SSL_CERT_FILE" not in bare_env
+    assert "OPENAI_API_KEY" not in bare_env
+    assert bare_env["OPENAI_HOST"] == "https://llm-routing.vendeuvre.lan"
+
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
+    full_env = bench._build_goose_env(
+        tmp_path / "h2",
+        "g-key",
+        model="local-llm",
+        api_host="https://llm-routing.vendeuvre.lan",
+    )
+    assert full_env["SSL_CERT_FILE"] == str(ca_file)
+    assert full_env["OPENAI_API_KEY"] == "g-key"
+
+    ndjson = "\n".join(
+        [
+            "banner",
+            json.dumps({"type": "message", "message": "not-a-dict"}),
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "id": "m1",
+                        "content": [
+                            "ignore-str",
+                            {"type": "text", "text": "fixed "},
+                            {"type": "toolRequest", "name": "shell"},
+                        ],
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "text", "text": ""}],
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": 123,
+                        "content": "not-a-list",
+                    },
+                }
+            ),
+            json.dumps({"type": "other"}),
+            json.dumps(
+                {
+                    "type": "complete",
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "cache_read_input_tokens": 800,
+                    "cache_write_input_tokens": 0,
+                    "total_tokens": 1200,
+                    "cost_usd": 0.002,
+                }
+            ),
+        ]
+    )
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd, *a, **k):
+        captured_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout=ndjson, stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("GOOSE_BIN", "/opt/goose")
+    res = bench.run_goose_harness(tmp_path, "fix it", "local-llm", max_turns=12)
+    assert res.status == "ok"
+    assert res.harness == "goose"
+    assert res.turns == 1
+    assert res.text == "fixed "
+    assert res.cache_hit_ratio == 0.8
+    assert res.total_tokens == 1200
+    assert res.cost_usd == 0.002
+    assert captured_cmds[-1][:2] == ["/opt/goose", "run"]
+    assert "--max-turns" in captured_cmds[-1]
+
+    # Turn transition fallback without message IDs + error item + error event
+    err_ndjson = "\n".join(
+        [
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "error", "message": "tool failed"}],
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [],
+                    },
+                }
+            ),
+            json.dumps({"type": "error", "error": "fatal"}),
+        ]
+    )
+    err_res = bench.parse_goose_output(err_ndjson, "", 1, 0.5, "local-llm")
+    assert err_res.status == "error"
+    assert err_res.turns == 1
+    assert "tool failed" in (err_res.error or "")
+    assert "fatal" in (err_res.error or "")
+
+    # Plain non-zero fallback without JSON errors + input < cache_r branch
+    plain_err = bench.parse_goose_output(
+        json.dumps(
+            {
+                "type": "complete",
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "cache_read_input_tokens": 500,
+            }
+        ),
+        "goose crash",
+        2,
+        0.3,
+        "local-llm",
+    )
+    assert plain_err.status == "error"
+    assert plain_err.error == "goose crash"
+    assert plain_err.input_tokens == 100
+
+    monkeypatch.setattr(
+        subprocess, "run", MagicMock(side_effect=FileNotFoundError("goose"))
+    )
+    assert bench.run_goose_harness(tmp_path, "fix").status == "error"
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        MagicMock(side_effect=subprocess.TimeoutExpired(cmd="goose", timeout=5)),
+    )
+    assert bench.run_goose_harness(tmp_path, "fix", timeout=5).status == "timeout"
+
+
 def test_run_benchmark_suite_and_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -750,6 +918,11 @@ def test_run_benchmark_suite_and_cli(
         "freehand",
         bench.HarnessSpec(name="freehand", runner=fake_runner),
     )
+    monkeypatch.setitem(
+        bench.HARNESS_ADAPTERS,
+        "goose",
+        bench.HarnessSpec(name="goose", runner=fake_runner),
+    )
     monkeypatch.setattr(
         bench,
         "grade_workspace",
@@ -764,6 +937,7 @@ def test_run_benchmark_suite_and_cli(
         keep_workspaces=False,
         enable_langfuse=True,
     )
+    assert payload["schema_version"] == "harness-bench-v2"
     assert "langfuse" in payload
     assert not (out_dir_2 / "workspaces").exists()
 

@@ -105,7 +105,7 @@ def validate_new_tokens(new_tokens):
         if isinstance(new_tokens, float) and not new_tokens.is_integer():
             raise ValueError("Context length tokens must be between 1 and 262144.")
         tokens_int = int(new_tokens)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         raise ValueError("Context length tokens must be between 1 and 262144.")
 
     if not (1 <= tokens_int <= 262144):
@@ -140,7 +140,7 @@ def validate_max_tokens(max_tokens):
         if isinstance(max_tokens, float) and not max_tokens.is_integer():
             raise ValueError("Max output tokens must be between 256 and 32768.")
         tokens_int = int(max_tokens)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         raise ValueError("Max output tokens must be between 256 and 32768.")
 
     if not (256 <= tokens_int <= 32768):
@@ -465,7 +465,7 @@ def fmt_num(val, fmt="{:.2f}"):
     try:
         if val == "N/A":
             return "N/A"
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         pass
     try:
         is_na = pd.isna(val)
@@ -473,7 +473,7 @@ def fmt_num(val, fmt="{:.2f}"):
             return "N/A"
         if hasattr(is_na, "item") and not hasattr(is_na, "__len__") and bool(is_na):
             return "N/A"
-    except (ValueError, TypeError, Exception):
+    except ValueError, TypeError, Exception:
         pass
     try:
         fval = float(val)
@@ -482,7 +482,7 @@ def fmt_num(val, fmt="{:.2f}"):
         if math.isinf(fval):
             return "Inf" if fval > 0 else "-Inf"
         return fmt.format(fval)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return str(val)
 
 
@@ -505,7 +505,7 @@ def extract_reasoning_acc_data(df):
     try:
         model_idx = _scalar_loc(df.columns.get_loc("Model"))
         kv_idx = _scalar_loc(df.columns.get_loc("KV Quant"))
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return []
 
     test_indices = {}
@@ -513,7 +513,7 @@ def extract_reasoning_acc_data(df):
         if test in df.columns:
             try:
                 test_indices[test] = _scalar_loc(df.columns.get_loc(test))
-            except (KeyError, TypeError, ValueError):
+            except KeyError, TypeError, ValueError:
                 continue
 
     if not test_indices:
@@ -697,7 +697,7 @@ def map_repo_to_preset_alias(repo_or_id, presets_file=None):
                         sec_alias_norm and sec_alias_norm in query_norm
                     ):
                         return section
-        except (configparser.Error, OSError):
+        except configparser.Error, OSError:
             pass
 
     # Fallback overrides
@@ -739,7 +739,7 @@ def get_preset_metadata(profile_name, presets_file=None):
                 for key in config[profile_name]:
                     clean_key = key.replace("-", "_")
                     metadata[clean_key] = config[profile_name][key]
-        except (configparser.Error, OSError):
+        except configparser.Error, OSError:
             pass
 
     return metadata
@@ -1233,16 +1233,16 @@ with tab_history:
             "SWE-bench Pass Rate": "{:.0%}",
         }
         if "Avg Agentic Pass Rate" in merged_grouped.columns:
-            grouped_format["Avg Agentic Pass Rate"] = (
-                lambda x: f"{x:.1f}%" if pd.notna(x) else "N/A"
+            grouped_format["Avg Agentic Pass Rate"] = lambda x: (
+                f"{x:.1f}%" if pd.notna(x) else "N/A"
             )
         if "Avg Agentic Turns" in merged_grouped.columns:
-            grouped_format["Avg Agentic Turns"] = (
-                lambda x: f"{x:.1f}" if pd.notna(x) else "N/A"
+            grouped_format["Avg Agentic Turns"] = lambda x: (
+                f"{x:.1f}" if pd.notna(x) else "N/A"
             )
         if "Avg Agentic Tool Calls" in merged_grouped.columns:
-            grouped_format["Avg Agentic Tool Calls"] = (
-                lambda x: f"{x:.1f}" if pd.notna(x) else "N/A"
+            grouped_format["Avg Agentic Tool Calls"] = lambda x: (
+                f"{x:.1f}" if pd.notna(x) else "N/A"
             )
 
         st.dataframe(
@@ -1287,41 +1287,37 @@ with tab_history:
             "KLD": "{:.6f}",
         }
         if "Agentic Pass Rate" in unified_df.columns:
-            flat_format["Agentic Pass Rate"] = (
-                lambda x: f"{x:.1f}%" if pd.notna(x) else "N/A"
+            flat_format["Agentic Pass Rate"] = lambda x: (
+                f"{x:.1f}%" if pd.notna(x) else "N/A"
             )
         if "Agentic Turns" in unified_df.columns:
-            flat_format["Agentic Turns"] = (
-                lambda x: f"{x:.1f}" if pd.notna(x) else "N/A"
+            flat_format["Agentic Turns"] = lambda x: (
+                f"{x:.1f}" if pd.notna(x) else "N/A"
             )
         if "Agentic Tool Calls" in unified_df.columns:
-            flat_format["Agentic Tool Calls"] = (
-                lambda x: f"{int(x)}" if pd.notna(x) else "N/A"
+            flat_format["Agentic Tool Calls"] = lambda x: (
+                f"{int(x)}" if pd.notna(x) else "N/A"
             )
         if "Prefix Speedup" in unified_df.columns:
-            flat_format["Prefix Speedup"] = (
-                lambda x: f"{x:.2f}x" if pd.notna(x) else "N/A"
+            flat_format["Prefix Speedup"] = lambda x: (
+                f"{x:.2f}x" if pd.notna(x) else "N/A"
             )
         if "C2 Decode (t/s)" in unified_df.columns:
-            flat_format["C2 Decode (t/s)"] = (
-                lambda x: f"{x:.1f}" if pd.notna(x) else "N/A"
+            flat_format["C2 Decode (t/s)"] = lambda x: (
+                f"{x:.1f}" if pd.notna(x) else "N/A"
             )
         if "HASS TTFT (s)" in unified_df.columns:
-            flat_format["HASS TTFT (s)"] = (
-                lambda x: f"{x:.3f}" if pd.notna(x) else "N/A"
+            flat_format["HASS TTFT (s)"] = lambda x: (
+                f"{x:.3f}" if pd.notna(x) else "N/A"
             )
         if "Hermes Malformed" in unified_df.columns:
-            flat_format["Hermes Malformed"] = (
-                lambda x: f"{int(x)}" if pd.notna(x) else "N/A"
+            flat_format["Hermes Malformed"] = lambda x: (
+                f"{int(x)}" if pd.notna(x) else "N/A"
             )
         if "MRCR Mean" in unified_df.columns:
-            flat_format["MRCR Mean"] = (
-                lambda x: f"{x:.3f}" if pd.notna(x) else "N/A"
-            )
+            flat_format["MRCR Mean"] = lambda x: f"{x:.3f}" if pd.notna(x) else "N/A"
         if "OCR CER" in unified_df.columns:
-            flat_format["OCR CER"] = (
-                lambda x: f"{x:.4f}" if pd.notna(x) else "N/A"
-            )
+            flat_format["OCR CER"] = lambda x: f"{x:.4f}" if pd.notna(x) else "N/A"
 
         st.dataframe(
             unified_df[active_display_cols].style.format(flat_format),
@@ -1606,7 +1602,9 @@ def build_reasoning_ratio_figure(df):
         return fig
 
     clean_df["Reasoning Tokens"] = clean_df["Reasoning Tokens"].fillna(0).clip(lower=0)
-    clean_df["Completion Tokens"] = clean_df["Completion Tokens"].fillna(0).clip(lower=0)
+    clean_df["Completion Tokens"] = (
+        clean_df["Completion Tokens"].fillna(0).clip(lower=0)
+    )
 
     clean_df = clean_df[
         (clean_df["Reasoning Tokens"] > 0) | (clean_df["Completion Tokens"] > 0)
@@ -1908,8 +1906,8 @@ with tab_compare:
 
         if runA is not None and runB is not None:
             # Check for agentic metrics in runA or runB
-            has_agentic_comp = (
-                pd.notna(runA.get("Agentic Total")) or pd.notna(runB.get("Agentic Total"))
+            has_agentic_comp = pd.notna(runA.get("Agentic Total")) or pd.notna(
+                runB.get("Agentic Total")
             )
             if has_agentic_comp:
                 st.markdown("#### 🤖 Agentic Benchmark Summary")
