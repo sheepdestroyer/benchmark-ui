@@ -30,8 +30,10 @@ from typing import Any
 import bench_mrcr
 import bench_ocr
 import build_eval_fixtures
+import deployment_tuple
 from utils import validate_endpoint_url
 
+EVAL_CANDIDATE_SCHEMA_VERSION = "eval-candidate-v2"
 DEFAULT_FIXTURES_DIR = build_eval_fixtures.DEFAULT_OUTPUT_DIR
 
 # Model-family official/Unsloth sampling profiles (AGENTS.md L1)
@@ -999,7 +1001,7 @@ def bench_hass(
         },
     ]
     sys_msg = "Tu es l'assistant domotique Home Assistant. Réponds brièvement en français et appelle l'outil adapté."
-    cases = [
+    cases: list[tuple[str, str, str | None, dict[str, Any]]] = [
         (
             "fr_light_off",
             "Éteins la lumière de la cuisine.",
@@ -1094,6 +1096,35 @@ def bench_hass(
     }
 
 
+def capture_deployment_tuple(
+    endpoint: str,
+    model: str,
+    *,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Probe the target endpoint and serialize its DeploymentTuple provenance."""
+    dt = deployment_tuple.detect_engine_from_endpoint(endpoint, model, api_key=api_key)
+    return deployment_tuple.deployment_tuple_to_dict(dt)
+
+
+def save_to_history(payload: dict[str, Any], history_dir: Path | str) -> Path:
+    """Atomically save a copy of an evaluation payload under ``<history_dir>/evals/``."""
+    base = Path(history_dir)
+    dest_dir = base if base.name == "evals" else base / "evals"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    raw_label = str(payload.get("label") or "eval")
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw_label).strip("_") or "eval"
+    ts = str(
+        payload.get("timestamp") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    )
+    ts_slug = re.sub(r"[^0-9A-Za-z]+", "-", ts).strip("-")
+    dest = dest_dir / f"{slug}_{ts_slug}.json"
+    tmp_path = dest_dir / f".{dest.name}.{os.getpid()}.tmp"
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, dest)
+    return dest
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser for the 5-dimension local LLM candidate evaluator."""
     ap = argparse.ArgumentParser(
@@ -1110,6 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--skip-mrcr", action="store_true")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--output", required=True)
+    ap.add_argument("--save-to-history", default=None)
     ap.add_argument("--api-key", default=None)
     return ap
 
@@ -1132,14 +1164,20 @@ def main(argv: list[str] | None = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if args.resume and out_path.exists():
         out = json.loads(out_path.read_text(encoding="utf-8"))
+        out.setdefault("schema_version", EVAL_CANDIDATE_SCHEMA_VERSION)
     else:
         out = {
+            "schema_version": EVAL_CANDIDATE_SCHEMA_VERSION,
             "label": args.label,
             "endpoint": endpoint,
             "model": args.model,
             "profile": args.profile,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+    if "deployment_tuple" not in out:
+        out["deployment_tuple"] = capture_deployment_tuple(
+            endpoint, args.model, api_key=api_key
+        )
 
     def _save() -> None:
         out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
@@ -1183,8 +1221,16 @@ def main(argv: list[str] | None = None) -> int:
         out["hass"] = bench_hass(endpoint, args.model, prof, api_key=api_key)
         _save()
 
-    c4k = next((c for c in out["speed"]["curves"] if c["target_ctx"] == 4096), {})
-    c64k = next((c for c in out["speed"]["curves"] if c["target_ctx"] == 65536), {})
+    if args.save_to_history:
+        saved = save_to_history(out, args.save_to_history)
+        print(f"Saved history copy to {saved}", flush=True)
+
+    c4k: dict[str, Any] = next(
+        (c for c in out["speed"]["curves"] if c["target_ctx"] == 4096), {}
+    )
+    c64k: dict[str, Any] = next(
+        (c for c in out["speed"]["curves"] if c["target_ctx"] == 65536), {}
+    )
     print(
         f"DONE [{args.label}]: 4K={c4k.get('prefill_tok_s')}/{c4k.get('decode_tok_s')} tok/s | "
         f"64K={c64k.get('prefill_tok_s')}/{c64k.get('decode_tok_s')} tok/s | "

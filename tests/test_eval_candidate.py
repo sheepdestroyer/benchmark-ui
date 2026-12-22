@@ -818,6 +818,11 @@ def test_main_full_skip_and_resume(
     monkeypatch.setattr(ec, "ensure_eval_fixtures", lambda path, **k: Path(path))
     monkeypatch.setattr(
         ec,
+        "capture_deployment_tuple",
+        lambda ep, m, *, api_key=None: {"engine": "llama.cpp", "host": "x570"},
+    )
+    monkeypatch.setattr(
+        ec,
         "bench_speed_and_slots",
         lambda ep, m, p, mp, ctx, *, api_key=None: (
             calls.append("speed")
@@ -869,6 +874,7 @@ def test_main_full_skip_and_resume(
     )
 
     out_file = tmp_path / "out" / "full.json"
+    hist_dir = tmp_path / "history"
     rc = ec.main(
         [
             "--label",
@@ -883,6 +889,8 @@ def test_main_full_skip_and_resume(
             str(tmp_path / "fx"),
             "--api-key",
             "cli-secret",
+            "--save-to-history",
+            str(hist_dir),
             "--output",
             str(out_file),
         ]
@@ -890,8 +898,15 @@ def test_main_full_skip_and_resume(
     assert rc == 0
     assert calls == ["speed", "hermes_tools", "coding", "ocr", "mrcr", "hass"]
     assert seen_keys == ["cli-secret"]
-    assert "DONE [cand-1]" in capsys.readouterr().out
+    stdout_text = capsys.readouterr().out
+    assert "DONE [cand-1]" in stdout_text
+    assert "Saved history copy to" in stdout_text
     assert out_file.is_file()
+    saved_full = json.loads(out_file.read_text(encoding="utf-8"))
+    assert saved_full["schema_version"] == "eval-candidate-v2"
+    assert saved_full["deployment_tuple"] == {"engine": "llama.cpp", "host": "x570"}
+    eval_copies = list((hist_dir / "evals").glob("cand-1_*.json"))
+    assert len(eval_copies) == 1
 
     # Resume when all sections exist -> zero new benchmark calls
     calls.clear()
@@ -947,3 +962,25 @@ def test_main_full_skip_and_resume(
     saved = json.loads(skip_file.read_text(encoding="utf-8"))
     assert "ocr" not in saved
     assert "mrcr" not in saved
+
+
+def test_capture_deployment_tuple_and_save_to_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    direct_evals = tmp_path / "evals"
+    saved_direct = ec.save_to_history(
+        {"label": "!!!", "timestamp": "2026-12-22T00:00:00Z"}, direct_evals
+    )
+    assert saved_direct.parent == direct_evals
+    assert saved_direct.name.startswith("eval_")
+
+    monkeypatch.setattr(
+        ec.deployment_tuple,
+        "detect_engine_from_endpoint",
+        lambda ep, m, api_key=None: ec.deployment_tuple.DeploymentTuple(
+            engine="basalt", host="gx10", model_alias=m
+        ),
+    )
+    dt_dict = ec.capture_deployment_tuple("https://gx10-llm.vendeuvre.lan", "gx10-llm")
+    assert dt_dict["engine"] == "basalt"
+    assert dt_dict["host"] == "gx10"

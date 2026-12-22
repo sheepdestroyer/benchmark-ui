@@ -1,17 +1,27 @@
-"""
-Shared validation utilities for LLM benchmark UI and dashboard.
-"""
+"""Shared validation and HTTP helper utilities for LLM benchmark UI and evaluators."""
+
+from __future__ import annotations
 
 import ipaddress
 import math
 import re
 import socket
 import urllib.parse
+from typing import Any
 
 IPV4_RESERVED_240 = ipaddress.ip_network("240.0.0.0/4")
 
 
-def validate_endpoint_url(url_str, allow_private: bool = False):
+def auth_headers(api_key: str | None = None) -> dict[str, str]:
+    """Build JSON HTTP headers including optional Bearer authentication."""
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    return headers
+
+
+def validate_endpoint_url(url_str: Any, allow_private: bool = False) -> str:
+    """Validate HTTP(S) endpoint URL with SSRF protection."""
     if not url_str or not isinstance(url_str, str) or not url_str.strip():
         raise ValueError("Endpoint URL cannot be empty.")
     url_str = url_str.strip()
@@ -40,7 +50,7 @@ def validate_endpoint_url(url_str, allow_private: bool = False):
     try:
         addrs = socket.getaddrinfo(hostname, None, family=socket.AF_UNSPEC)
         for addr in addrs:
-            ip_str = addr[4][0]
+            ip_str = str(addr[4][0])
             ip = ipaddress.ip_address(ip_str)
             if allow_private:
                 is_forbidden = (
@@ -66,7 +76,7 @@ def validate_endpoint_url(url_str, allow_private: bool = False):
                     raise ValueError(
                         f"Forbidden IP address range: {hostname} ({ip_str})"
                     )
-    except (socket.gaierror, socket.herror):
+    except socket.gaierror, socket.herror:
         raise ValueError(f"Could not resolve hostname: {hostname}")
     except ValueError as e:
         if "Forbidden IP address range" in str(e):
@@ -74,8 +84,13 @@ def validate_endpoint_url(url_str, allow_private: bool = False):
     return url_str
 
 
-def validate_model_name(model_name):
-    if not model_name or not re.match(r"^[a-zA-Z0-9._:/-]+$", model_name):
+def validate_model_name(model_name: Any) -> str:
+    """Validate model identifier against safe character whitelist."""
+    if (
+        not model_name
+        or not isinstance(model_name, str)
+        or not re.match(r"^[a-zA-Z0-9._:/-]+$", model_name)
+    ):
         raise ValueError(
             f"Invalid model name '{model_name}'. Must match ^[a-zA-Z0-9._:/-]+$"
         )
@@ -86,7 +101,7 @@ def redact_cli_args(args: list[str] | None) -> list[str]:
     """Redact sensitive arguments (such as API keys) from CLI argument lists."""
     if not args:
         return []
-    redacted = []
+    redacted: list[str] = []
     skip_next = False
     for arg in args:
         if skip_next:
@@ -104,7 +119,7 @@ def redact_cli_args(args: list[str] | None) -> list[str]:
     return redacted
 
 
-CONTEXT_TIERS = {
+CONTEXT_TIERS: dict[str, int] = {
     "8k": 8192,
     "32k": 32768,
     "64k": 65536,
@@ -113,7 +128,7 @@ CONTEXT_TIERS = {
 }
 
 
-def parse_context_tokens(tokens_val):
+def parse_context_tokens(tokens_val: Any) -> int:
     """Parse context token length from integer or tier string (e.g., '8k', '32k', '240k')."""
     if isinstance(tokens_val, bool):
         raise TypeError(

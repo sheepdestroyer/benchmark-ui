@@ -6,6 +6,7 @@ import pytest
 
 from utils import (
     CONTEXT_TIERS,
+    auth_headers,
     parse_context_tokens,
     redact_cli_args,
     validate_endpoint_url,
@@ -13,12 +14,25 @@ from utils import (
 )
 
 
+def test_auth_headers():
+    assert auth_headers(None) == {"Content-Type": "application/json"}
+    assert auth_headers("   ") == {"Content-Type": "application/json"}
+    assert auth_headers(" tok-abc ") == {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tok-abc",
+    }
+
+
 def test_validate_endpoint_url_valid():
     assert validate_endpoint_url("http://localhost:8080") == "http://localhost:8080"
     assert validate_endpoint_url("http://localhost:1") == "http://localhost:1"
     assert validate_endpoint_url("http://localhost:65535") == "http://localhost:65535"
     assert validate_endpoint_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
-    assert validate_endpoint_url("https://api.github.com") == "https://api.github.com"
+    addrs_public = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("140.82.121.6", 443))]
+    with patch("socket.getaddrinfo", return_value=addrs_public):
+        assert (
+            validate_endpoint_url("https://api.github.com") == "https://api.github.com"
+        )
     assert validate_endpoint_url("  http://localhost:8080  ") == "http://localhost:8080"
 
 

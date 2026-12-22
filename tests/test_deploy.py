@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-DEPLOY_CONTAINER_PATH = Path(__file__).parent / "deploy" / "benchmark-ui.container"
+DEPLOY_CONTAINER_PATH = (
+    Path(__file__).resolve().parent.parent / "deploy" / "benchmark-ui.container"
+)
 
 
 def parse_quadlet_file(path: Path) -> dict[str, dict[str, list[str]]]:

@@ -67,14 +67,23 @@ def _probe_json(
             return None
         data = resp.json()
         return data if isinstance(data, dict) else None
-    except (requests.RequestException, ValueError):
+    except requests.RequestException, ValueError:
         return None
 
 
 def _infer_host_profile(endpoint: str) -> tuple[str, str]:
     parsed = urlparse(endpoint)
     host = parsed.hostname or "unknown"
-    if host in {"127.0.0.1", "localhost", "::1", "x570-llm.vendeuvre.lan"}:
+    if host in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "x570-llm.vendeuvre.lan",
+        "x570-llm.x570.vendeuvre.lan",
+        "llama.vendeuvre.lan",
+        "llama.x570.vendeuvre.lan",
+        "llama.dev.vendeuvre.lan",
+    }:
         return "x570", "Dual RTX 3090 48GB NVLink + Ryzen 9 5950X"
     if host in {"192.168.0.31", "gx10-llm.vendeuvre.lan"}:
         return "gx10", "DGX Spark / Asus Ascend GX10 GB10 sm_121"

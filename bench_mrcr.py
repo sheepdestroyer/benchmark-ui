@@ -12,8 +12,7 @@ from typing import Any
 
 import requests
 
-from bench_throughput import auth_headers
-from utils import validate_endpoint_url
+from utils import auth_headers, validate_endpoint_url
 
 
 def synthetic_mrcr_tasks() -> list[dict[str, Any]]:

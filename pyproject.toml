@@ -7,8 +7,6 @@ exclude = [
     "venv",
     "history",
     "deploy",
-    "toy_repo",
-    "kld_benchmark.py",
 ]
 
 [tool.ruff.lint]
@@ -25,25 +23,19 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"test_*.py" = ["F401", "F841", "E402", "W291", "W293"]
+"tests/test_*.py" = ["F401", "F841", "E402", "W291", "W293"]
 
-[tool.ruff.format]
-exclude = [
-    "advanced_benchmarks.py",
-    "benchmark_ui.py",
-    "dashboard.py",
-    "populate_history.py",
-    "run_matrix.py",
-    "utils.py",
-    "test_advanced_benchmarks.py",
-    "test_benchmark_ui.py",
-    "test_dashboard.py",
-    "test_deploy.py",
-    "test_kld_benchmark.py",
-    "test_populate_history.py",
-    "test_run_matrix.py",
-    "test_utils.py",
-]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
+norecursedirs = [".*", "build", "dist", "CVS", "_darcs", "{arch}", "*.egg", "venv", ".venv", "fixtures"]
+
+[tool.mypy]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
 
 [tool.coverage.run]
 branch = true

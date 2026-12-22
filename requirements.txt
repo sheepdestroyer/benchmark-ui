@@ -3,3 +3,4 @@ pandas
 plotly
 requests>=2.34.2
 pillow>=10.0.0
+pytest>=9.2.0
