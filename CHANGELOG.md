@@ -2,6 +2,25 @@
 
 All notable changes to the LLM Benchmarking and Server Router project are documented below.
 
+## [v2.0.0] - 2026-12-22 - Full Benchmark UI v2 Refactor (4-Tab Lab, `core/` Analytics, Goose & Spillover Sweep)
+
+### Added
+*   **4-Tab Modular Streamlit UI (`dashboard.py`, `ui/`)**: Replaced the monolithic 2,100-line `dashboard.py` with a thin ~70-line entrypoint backed by `ui/{styles,tab_models,tab_harnesses,tab_routing,tab_runner_history}.py`:
+    1. *Local Model & Engine Matrix*: Live `x570`/`gx10` pool status banner, hard Promotion Gate Scorecard (`llm-stack-evaluation.md` §1), Prefill/Decode + Prefix-Cache speedup, `C=1..8` concurrency + Spillover Sweep curves, FR+JA OCR CER heatmap, MRCR recall matrix, Tools/Coding/HASS table, and Candidate A/B delta.
+    2. *Harness Lab*: `Pi` / `Hermes` / `Goose` / `FreeHand` / `OpenCode` "Crutch vs. Cage" crossover charts, cache-reuse vs cost scatter, and per-task failure inspector.
+    3. *LLM-Routing & Switchyard Efficiency Lab*: Live Switchyard & pool telemetry, Langfuse scorecard + Raven-1/Hindsight rubrics, Option 2B cache-penalty curve, interactive `ssim` Turn-0 cutoff slider (`0.50–0.95`), AA v5.1 real-cost upper convex hull, and `LiteLLM_SpendLogs` zero-leak audit.
+    4. *Run & Compare / History*: In-container `eval_candidate.py` runner with canonical `https://*.vendeuvre.lan` defaults, live streaming output, cancel button, host CLI recipe generator, validated drag-and-drop JSON dropzone, CSV/JSON registry export, and collapsible read-only Legacy Archive (`run_*.json`).
+*   **Zero-Streamlit `core/` Domain & Analytics Package**: Added `core/{schemas,gates,storage,endpoints,runner,routing_client,routing_analytics,charts}.py` at **100.00% statement and branch coverage** with `mypy` strictness.
+*   **Goose Harness Adapter & Spillover Benchmark (`homelab_harness_bench.py`, `spillover_bench.py`)**: Added `goose` CLI adapter (`GOOSE_BIN`) + `harness-bench-v2` schema, plus `spillover_bench.py` (`routing-snapshot-v2`, `kind: "spillover_sweep"`) for StickyQfnRouter threshold efficiency sweeps.
+*   **Host Snapshot Exporter (`scripts/sync_routing_snapshot.py`)**: Exports PostgreSQL `LiteLLM_SpendLogs`, AA v5.1 `aaii_paid_scores.json`, read-only Langfuse scorecards, and optional artifacts into `/app/snapshots:ro,z` with `chcon -R -t container_file_t` (`SEL4`).
+
+### Changed
+*   **Containerfile & Quadlet (`Containerfile`, `deploy/benchmark-ui.container`)**: Migrated image install to `uv --compile-bytecode`, added `fonts-dejavu-core` + `fonts-ipafont-gothic` + `pytest`, dropped `jq`, mounted `/app/snapshots:ro,z`, and wired optional `EnvironmentFile=-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env`.
+*   **Strict CI Gates (`.github/workflows/ci.yml`, `pyproject.toml`)**: Removed all `ruff format` exclusions, moved tests to `tests/`, folded `pytest.ini` into `pyproject.toml`, and enforced `ruff check`, `ruff format --check`, `mypy`, and 100.00% branch coverage across all 18 non-UI modules.
+
+### Removed
+*   **Legacy Cruft Purge (~18,700 LOC)**: Removed obsolete v0/v1 modules (`benchmark_ui.py`, `run_suite.py`, `bench_throughput.py`, `bench_api_hermes.py`, `bench_kld_adapters.py`, `advanced_benchmarks.py`, `agentic_benchmarks.py`, `kld_benchmark.py`, `run_matrix.py`, `populate_history.py`, shell wrappers, `toy_repo/`, `TODO.md`, 28 git-tracked fake `history/run_2026-09-15T*.json` files, and 11 obsolete test files).
+
 ## [Unreleased]
 
 ### Added

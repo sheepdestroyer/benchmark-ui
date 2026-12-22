@@ -360,3 +360,20 @@ def test_quadlet_uses_log_priority_splitter():
         and v.endswith(":ro,z")
         for v in container["Volume"]
     )
+
+
+def test_quadlet_snapshots_volume_and_langfuse_read_env():
+    """Verify read-only shared snapshots mount (:ro,z) and optional langfuse-read.env."""
+    config = parse_quadlet_file(DEPLOY_CONTAINER_PATH)
+    container = config["Container"]
+
+    assert (
+        "/mnt/DATA/boy/prod/benchmark-ui/data/snapshots:/app/snapshots:ro,z"
+        in container["Volume"]
+    )
+    assert "-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env" in container.get(
+        "EnvironmentFile", []
+    )
+    env_vars = container.get("Environment", [])
+    assert "BENCHMARK_HISTORY_DIR=/app/history" in env_vars
+    assert "BENCHMARK_SNAPSHOTS_DIR=/app/snapshots" in env_vars
