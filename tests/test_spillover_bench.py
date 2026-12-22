@@ -72,17 +72,21 @@ def test_stream_spillover_request_all_paths(monkeypatch: pytest.MonkeyPatch) -> 
         'data: {"choices": [{"delta": {"content": "ok"}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 800}}}',
         "data: [DONE]",
     ]
-    monkeypatch.setattr(
-        sb.requests,
-        "post",
-        lambda *a, **k: _FakeStreamResponse(
-            lines, headers={"X-Local-Pool-Host": "x570"}
-        ),
-    )
+    captured_headers: list[dict[str, str]] = []
+
+    def fake_post(*a: Any, **k: Any) -> _FakeStreamResponse:
+        captured_headers.append(dict(k.get("headers") or {}))
+        return _FakeStreamResponse(lines, headers={"X-Local-Pool-Host": "x570"})
+
+    monkeypatch.setattr(sb.requests, "post", fake_post)
     ok = sb.stream_spillover_request(
-        "http://127.0.0.1:5000", {"model": "local-llm", "messages": []}, api_key="k"
+        "http://127.0.0.1:5000",
+        {"model": "local-llm", "messages": []},
+        api_key="k",
+        session_id="spill-sess-0",
     )
     assert ok["ok"] is True
+    assert captured_headers[0]["x-session-id"] == "spill-sess-0"
     assert ok["host"] == "x570"
     assert ok["prompt_tokens"] == 1000
     assert ok["cached_tokens"] == 800
@@ -181,7 +185,13 @@ def test_run_concurrency_cell_and_recommendation(
             },
         ]
     )
-    monkeypatch.setattr(sb, "stream_spillover_request", lambda *a, **k: next(calls))
+    seen_sids: list[str | None] = []
+
+    def fake_stream(*a: Any, **k: Any) -> dict[str, Any]:
+        seen_sids.append(k.get("session_id"))
+        return next(calls)
+
+    monkeypatch.setattr(sb, "stream_spillover_request", fake_stream)
     cell = sb.run_concurrency_cell(
         "http://127.0.0.1:5000",
         "local-llm",
@@ -190,6 +200,7 @@ def test_run_concurrency_cell_and_recommendation(
         prompt_tokens=200,
         shared_prefix=True,
     )
+    assert len(set(seen_sids)) == 2 and all(seen_sids)
     assert cell["ok"] == 2
     assert cell["errors"] == 0
     assert cell["kv_cache_hit_pct"] == 50.0
