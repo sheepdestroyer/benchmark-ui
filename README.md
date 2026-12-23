@@ -69,10 +69,13 @@ python3 scripts/sync_routing_snapshot.py \
 - **Storage**:
   - `/mnt/DATA/boy/prod/benchmark-ui/data/history:/app/history:Z` — container writes (`evals/`, `endpoints.json` `0600`, drag-and-drop imports, read-only legacy `run_*.json` archive)
   - `/mnt/DATA/boy/prod/benchmark-ui/data/snapshots:/app/snapshots:ro,z` — host CLI snapshot exports (`evals/`, `harness/`, `routing/`)
-- **Optional Read-Only Telemetry Env**: `EnvironmentFile=/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env` (`LANGFUSE_HOST`, `LANGFUSE_READ_PUBLIC_KEY`, `LANGFUSE_READ_SECRET_KEY`, `LLM_ROUTING_URL`)
+- **Read-Only Telemetry Env**: `EnvironmentFile=/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env` (`LANGFUSE_HOST`, `LANGFUSE_READ_PUBLIC_KEY`, `LANGFUSE_READ_SECRET_KEY`, `LLM_ROUTING_URL`). Quadlet `[Container] EnvironmentFile=` requires this `0600` file to exist; it may be empty if Langfuse read telemetry is unused.
+- **Daily Snapshot Sync Timer**: `benchmark-ui-snapshot-sync.timer` (`06:30` daily, `OnFailure=unit-failure-mail@%n.service`) runs `scripts/sync_routing_snapshot.py --snapshots-dir /mnt/DATA/boy/prod/benchmark-ui/data/snapshots` and enforces `chcon -R -t container_file_t` (`SEL4`) so the confined container can read `/app/snapshots:ro,z`.
 - **Ingress**: `127.0.0.1:8501` behind HAProxy (`https://benchmark.vendeuvre.lan`), central CA bundle `:ro,z`, and `log-priority-splitter.sh:ro,z`.
 
 ## Local Development & CI Quality Gates
+
+CI enforces `ruff check`, `ruff format --check`, `mypy`, and **109 tests @ 100% branch coverage** (`4a04c76`, Python `3.15`) across all non-UI modules:
 
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python --compile-bytecode -r requirements.txt -r requirements-dev.txt
