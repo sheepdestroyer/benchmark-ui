@@ -2,6 +2,8 @@
 
 All notable changes to the LLM Benchmarking and Server Router project are documented below.
 
+## [Unreleased]
+
 ## [v2.0.0] - 2026-12-22 - Full Benchmark UI v2 Refactor (4-Tab Lab, `core/` Analytics, Goose & Spillover Sweep)
 
 ### Added
@@ -15,13 +17,16 @@ All notable changes to the LLM Benchmarking and Server Router project are docume
 *   **Host Snapshot Exporter (`scripts/sync_routing_snapshot.py`)**: Exports PostgreSQL `LiteLLM_SpendLogs`, AA v5.1 `aaii_paid_scores.json`, read-only Langfuse scorecards, and optional artifacts into `/app/snapshots:ro,z` with `chcon -R -t container_file_t` (`SEL4`).
 
 ### Changed
-*   **Containerfile & Quadlet (`Containerfile`, `deploy/benchmark-ui.container`)**: Migrated image install to `uv --compile-bytecode`, added `fonts-dejavu-core` + `fonts-ipafont-gothic` + `pytest`, dropped `jq`, mounted `/app/snapshots:ro,z`, and wired optional `EnvironmentFile=-/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env`.
-*   **Strict CI Gates (`.github/workflows/ci.yml`, `pyproject.toml`)**: Removed all `ruff format` exclusions, moved tests to `tests/`, folded `pytest.ini` into `pyproject.toml`, and enforced `ruff check`, `ruff format --check`, `mypy`, and 100.00% branch coverage across all 18 non-UI modules.
+*   **Containerfile & Quadlet (`Containerfile`, `deploy/benchmark-ui.container`)**: Migrated image install to `uv --compile-bytecode`, added `fonts-dejavu-core` + `fonts-ipafont-gothic` + `pytest`, dropped `jq`, mounted `/app/snapshots:ro,z`, and wired `EnvironmentFile=/mnt/DATA/boy/prod/benchmark-ui/langfuse-read.env` using a required absolute path (`0600`, may be empty if Langfuse read telemetry is unused; fixed invalid `EnvironmentFile=-/...` syntax in PR #187, `45d9061`).
+*   **Strict CI Gates (`.github/workflows/ci.yml`, `pyproject.toml`)**: Removed all `ruff format` exclusions, moved tests to `tests/`, folded `pytest.ini` into `pyproject.toml`, and enforced `ruff check`, `ruff format --check`, `mypy`, and **109 tests @ 100.00% branch coverage** across all 18 non-UI modules.
+
+### Fixed
+*   **Spillover Sweep Per-Worker Session Isolation (`spillover_bench.py`)**: Passed a unique `x-session-id` per concurrent worker so concurrent sweep requests do not collide on StickyQfnRouter session pins (PR #188, `4a04c76`).
 
 ### Removed
 *   **Legacy Cruft Purge (~18,700 LOC)**: Removed obsolete v0/v1 modules (`benchmark_ui.py`, `run_suite.py`, `bench_throughput.py`, `bench_api_hermes.py`, `bench_kld_adapters.py`, `advanced_benchmarks.py`, `agentic_benchmarks.py`, `kld_benchmark.py`, `run_matrix.py`, `populate_history.py`, shell wrappers, `toy_repo/`, `TODO.md`, 28 git-tracked fake `history/run_2026-09-15T*.json` files, and 11 obsolete test files).
 
-## [Unreleased]
+## [v0.1.7] — Pre-v2 Historical Archive
 
 ### Added
 *   **Native Harbor & Standalone Agentic Benchmark Harness (`agentic_benchmarks.py`, `run_suite.py`)**: Implemented full agentic evaluation harness supporting official Harbor CLI (`harbor run`) over rootless Podman socket (`unix:///run/user/$UID/podman/podman.sock`) and an autonomous 4-task multi-turn sandbox runner (`fix-syntax`, `log-analysis`, `git-repair`, `env-config`) with process-group kill isolation (`os.killpg`), sanitized environments, and `--mode agentic` CLI orchestration (PR #153 / Issue #149).
