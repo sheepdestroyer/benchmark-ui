@@ -62,50 +62,126 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
     )
     assert bad_host["available"] is False and bad_host["reason"] == "invalid_host"
 
-    # Paginated observations + scores (exercise totalPages, short page, non-dict body, empty batch)
-    obs_p1 = MagicMock(raise_for_status=MagicMock())
-    obs_p1.json.return_value = {
-        "data": [
-            {
-                "model": "x570-llm",
-                "totalCost": 0.0,
-                "usageDetails": {"input": 1000, "cached_tokens": 800, "output": 100},
-            },
-            {
-                "model": "meta/muse-ember-1.1",
-                "calculatedTotalCost": 0.01,
-                "usageDetails": {
-                    "input": 500,
-                    "cache_read_input_tokens": 200,
-                    "output": 50,
+    # Cursor-paginated observations + v3 scores; record every request to assert
+    # canonical v4 URLs/fields and that cursors (not page params) drive paging.
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _resp(body: Any) -> MagicMock:
+        r = MagicMock(raise_for_status=MagicMock())
+        r.json.return_value = body
+        return r
+
+    obs_p1 = _resp(
+        {
+            "data": [
+                {
+                    "model": "x570-llm",
+                    "totalCost": 0.0,
+                    "usageDetails": {
+                        "input": 1000,
+                        "cached_tokens": 800,
+                        "output": 100,
+                    },
                 },
-            },
-        ],
-        "meta": {"totalPages": 1},
-    }
-    scores_p1 = MagicMock(raise_for_status=MagicMock())
-    scores_p1.json.return_value = {
-        "data": [
-            {"name": "raven_delegation_quality", "value": 4.5},
-            {"name": "raven_routing_regret", "stringValue": "appropriate"},
-        ],
-        "meta": {},
-    }
-    resps = iter([obs_p1, scores_p1])
-    monkeypatch.setattr(rc.requests, "get", lambda *a, **k: next(resps))
+                {
+                    "model": "meta/muse-ember-1.1",
+                    "calculatedTotalCost": 0.01,
+                    "usageDetails": {
+                        "input": 500,
+                        "cache_read_input_tokens": 200,
+                        "output": 50,
+                    },
+                },
+            ],
+            "meta": {"cursor": "obs-cursor-1"},
+        }
+    )
+    obs_p2 = _resp(
+        {
+            "data": [
+                {
+                    "model": "x570-llm",
+                    "totalCost": 0.0,
+                    "usageDetails": {"input": 10, "output": 5},
+                }
+            ],
+            "meta": {},
+        }
+    )
+    scores_p1 = _resp(
+        {
+            "data": [
+                {
+                    "name": "raven_delegation_quality",
+                    "dataType": "NUMERIC",
+                    "value": 4.5,
+                    "metadata": {},
+                    "subject": {"kind": "trace", "id": "trace-1"},
+                },
+                {
+                    "name": "raven_routing_regret",
+                    "dataType": "CATEGORICAL",
+                    "value": "appropriate",
+                    "metadata": {},
+                    "subject": {"kind": "trace", "id": "trace-1"},
+                },
+            ],
+            "meta": {"limit": 100, "cursor": "scores-cursor-1"},
+        }
+    )
+    scores_p2 = _resp(
+        {
+            "data": [
+                {
+                    "name": "raven_task_completed",
+                    "dataType": "BOOLEAN",
+                    "value": True,
+                    "metadata": {},
+                    "subject": {"kind": "trace", "id": "trace-2"},
+                }
+            ],
+            "meta": {"limit": 100},
+        }
+    )
+    resps = iter([obs_p1, obs_p2, scores_p1, scores_p2])
+
+    def _recording_get(url: str, **kwargs: Any) -> MagicMock:
+        calls.append((url, dict(kwargs.get("params") or {})))
+        return next(resps)
+
+    monkeypatch.setattr(rc.requests, "get", _recording_get)
 
     summary = rc.fetch_langfuse_summary(
         host="http://127.0.0.1:3001", public_key="pk", secret_key="sk", hours=24
     )
     assert summary["available"] is True
-    assert summary["observations_count"] == 2
-    assert summary["local_calls"] == 1 and summary["cloud_calls"] == 1
+    assert summary["observations_count"] == 3
+    assert summary["scores_count"] == 3
+    assert summary["local_calls"] == 2 and summary["cloud_calls"] == 1
     assert summary["total_cost_usd"] == 0.01
     assert summary["rubrics"]["numeric"]["raven_delegation_quality"]["mean"] == 4.5
+    assert summary["rubrics"]["categorical"]["raven_routing_regret"] == {
+        "appropriate": 1
+    }
+    assert summary["rubrics"]["categorical"]["raven_task_completed"] == {"true": 1}
 
-    # Multi-page break paths: natural max_pages exit, full->empty, and non-dict body
-    full_page = MagicMock(raise_for_status=MagicMock())
-    full_page.json.return_value = {"data": [{"model": "m"}] * 2, "meta": {}}
+    assert [u for u, _ in calls] == [
+        "http://127.0.0.1:3001/api/public/v2/observations",
+        "http://127.0.0.1:3001/api/public/v2/observations",
+        "http://127.0.0.1:3001/api/public/v3/scores",
+        "http://127.0.0.1:3001/api/public/v3/scores",
+    ]
+    assert calls[0][1]["fields"] == "core,basic,usage,model"
+    assert calls[1][1]["fields"] == "core,basic,usage,model"
+    assert calls[2][1]["fields"] == "details,subject"
+    assert calls[3][1]["fields"] == "details,subject"
+    assert "cursor" not in calls[0][1] and "cursor" not in calls[2][1]
+    assert calls[1][1]["cursor"] == "obs-cursor-1"
+    assert calls[3][1]["cursor"] == "scores-cursor-1"
+    assert all("page" not in params for _, params in calls)
+
+    # Cursor paging: natural max_pages exit while cursor is still present
+    full_page = _resp({"data": [{"model": "m"}] * 2, "meta": {"cursor": "c1"}})
     monkeypatch.setattr(rc.requests, "get", lambda *a, **k: full_page)
     assert (
         len(
@@ -115,9 +191,11 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
         )
         == 2
     )
-    empty_page = MagicMock(raise_for_status=MagicMock())
-    empty_page.json.return_value = {"data": []}
-    it2 = iter([full_page, empty_page])
+    # Empty page WITH cursor keeps paging (bounded by max_pages), then stops
+    # when the following page has no cursor.
+    empty_cursor = _resp({"data": [], "meta": {"cursor": "c2"}})
+    done_page = _resp({"data": [{"model": "m2"}], "meta": {}})
+    it2 = iter([full_page, empty_cursor, done_page])
     monkeypatch.setattr(rc.requests, "get", lambda *a, **k: next(it2))
     assert (
         len(
@@ -125,12 +203,29 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
                 "http://127.0.0.1:3001/x", {}, {"limit": 2}, max_pages=3, timeout=1.0
             )
         )
-        == 2
+        == 3
     )
-
-    nd_page = MagicMock(raise_for_status=MagicMock())
-    nd_page.json.return_value = []
+    # Empty page WITHOUT cursor stops immediately.
+    empty_page = _resp({"data": [], "meta": {}})
+    monkeypatch.setattr(rc.requests, "get", lambda *a, **k: empty_page)
+    assert (
+        rc._fetch_paginated_list(
+            "http://127.0.0.1:3001/x", {}, {"limit": 2}, max_pages=3, timeout=1.0
+        )
+        == []
+    )
+    # Non-dict body stops cleanly.
+    nd_page = _resp([])
     monkeypatch.setattr(rc.requests, "get", lambda *a, **k: nd_page)
+    assert (
+        rc._fetch_paginated_list(
+            "http://127.0.0.1:3001/x", {}, {"limit": 2}, max_pages=1, timeout=1.0
+        )
+        == []
+    )
+    # Non-list `data` and non-dict `meta` are tolerated (no items, no cursor).
+    weird_page = _resp({"data": "not-a-list", "meta": "not-a-dict"})
+    monkeypatch.setattr(rc.requests, "get", lambda *a, **k: weird_page)
     assert (
         rc._fetch_paginated_list(
             "http://127.0.0.1:3001/x", {}, {"limit": 2}, max_pages=1, timeout=1.0
@@ -326,7 +421,8 @@ def test_routing_analytics_all_functions() -> None:
     )
     assert spend["local_pct"] == 80.0 and spend["zero_leak_verified"] is True
 
-    # Raven rubrics aggregator (numeric, stringValue, bool, float, fallback str, ignore non-dict/unknown)
+    # Raven rubrics aggregator (v3 typed value: numeric/bool/string, plus:)
+    # legacy stringValue fallback, ignore non-dict/unknown/bool-numeric
     rub = ra.aggregate_raven_rubrics(
         [
             "ignore",
@@ -338,12 +434,17 @@ def test_routing_analytics_all_functions() -> None:
             {"name": "raven_task_completed", "value": 1.0},
             {"name": "raven_task_completed", "value": 0.0},
             {"name": "raven_memory_helpfulness", "value": None},
-            {"name": "raven_routing_regret", "stringValue": "appropriate"},
+            {"name": "raven_routing_regret", "value": "appropriate"},
+            {"name": "raven_routing_regret", "stringValue": "legacy"},
         ]
     )
     assert rub["numeric"]["raven_delegation_quality"] == {"count": 1, "mean": 4.0}
     assert rub["categorical"]["raven_task_completed"] == {"true": 2, "false": 2}
     assert rub["categorical"]["raven_memory_helpfulness"] == {"unknown": 1}
+    assert rub["categorical"]["raven_routing_regret"] == {
+        "appropriate": 1,
+        "legacy": 1,
+    }
 
 
 def test_charts_all_builders_data_and_empty() -> None:
