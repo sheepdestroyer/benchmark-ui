@@ -110,23 +110,23 @@ def _fetch_paginated_list(
     timeout: float,
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for page in range(1, max_pages + 1):
-        page_params = {**params, "page": page}
+    cursor: Any = None
+    for _ in range(max_pages):
+        page_params = dict(params)
+        if cursor:
+            page_params["cursor"] = cursor
         resp = requests.get(url, headers=headers, params=page_params, timeout=timeout)
         resp.raise_for_status()
         body = resp.json()
         if not isinstance(body, dict):
             break
         batch = body.get("data")
-        if not isinstance(batch, list) or not batch:
-            break
-        items.extend(row for row in batch if isinstance(row, dict))
+        if isinstance(batch, list):
+            items.extend(row for row in batch if isinstance(row, dict))
         raw_meta = body.get("meta")
         meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-        total_pages = _safe_int(meta.get("totalPages"))
-        if total_pages > 0 and page >= total_pages:
-            break
-        if len(batch) < int(params.get("limit", 100)):
+        cursor = meta.get("cursor")
+        if not cursor:
             break
     return items
 
@@ -173,14 +173,19 @@ def fetch_langfuse_summary(
         observations = _fetch_paginated_list(
             f"{lf_host}/api/public/v2/observations",
             headers,
-            {"fromStartTime": since_iso, "limit": 100, "type": "GENERATION"},
+            {
+                "fromStartTime": since_iso,
+                "limit": 100,
+                "type": "GENERATION",
+                "fields": "core,basic,usage,model",
+            },
             max_pages=max_pages,
             timeout=timeout,
         )
         scores = _fetch_paginated_list(
-            f"{lf_host}/api/public/scores",
+            f"{lf_host}/api/public/v3/scores",
             headers,
-            {"fromTimestamp": since_iso, "limit": 100},
+            {"fromTimestamp": since_iso, "limit": 100, "fields": "details,subject"},
             max_pages=max_pages,
             timeout=timeout,
         )

@@ -1504,13 +1504,16 @@ def record_langfuse_results(
         client = Langfuse()
         summary = payload["summary"]["by_harness"]
         for harness, stats in summary.items():
-            trace = client.trace(
+            with client.start_as_current_observation(
+                as_type="span",
                 name=f"{dataset_name}:{harness}",
                 metadata=payload["metadata"],
                 output=stats,
-            )
-            trace.score(name="pass_at_1", value=float(stats["pass_at_1"]))
-            trace.score(name="mean_duration_s", value=float(stats["mean_duration_s"]))
+            ) as span:
+                span.score_trace(name="pass_at_1", value=float(stats["pass_at_1"]))
+                span.score_trace(
+                    name="mean_duration_s", value=float(stats["mean_duration_s"])
+                )
         client.flush()
         return {"recorded": True, "harnesses": list(summary)}
     except Exception as exc:

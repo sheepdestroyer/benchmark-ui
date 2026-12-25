@@ -984,13 +984,31 @@ def test_record_langfuse_results(monkeypatch: pytest.MonkeyPatch) -> None:
     res_no_pkg = bench.record_langfuse_results(sample_payload)
     assert res_no_pkg == {"recorded": False, "reason": "langfuse package not installed"}
 
-    fake_trace = MagicMock()
+    # SDK v5: root span via start_as_current_observation + span.score_trace
+    fake_span = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = fake_span
+    cm.__exit__.return_value = False
     fake_client = MagicMock()
-    fake_client.trace.return_value = fake_trace
+    fake_client.start_as_current_observation.return_value = cm
     fake_mod = types.SimpleNamespace(Langfuse=lambda: fake_client)
     monkeypatch.setitem(sys.modules, "langfuse", fake_mod)
     res_ok = bench.record_langfuse_results(sample_payload)
     assert res_ok == {"recorded": True, "harnesses": ["pi"]}
+    fake_client.start_as_current_observation.assert_called_once_with(
+        as_type="span",
+        name="homelab-harness-bench:pi",
+        metadata={"model": "local-llm"},
+        output={"pass_at_1": 1.0, "mean_duration_s": 2.0},
+    )
+    assert fake_span.score_trace.call_args_list[0].kwargs == {
+        "name": "pass_at_1",
+        "value": 1.0,
+    }
+    assert fake_span.score_trace.call_args_list[1].kwargs == {
+        "name": "mean_duration_s",
+        "value": 2.0,
+    }
     fake_client.flush.assert_called_once()
 
     def raising_client():
