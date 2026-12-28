@@ -5,4 +5,4 @@ pytest-asyncio>=1.5.0
 pytest-xdist>=3.9.0
 mypy>=1.19.0
 types-requests>=2.33.0.20261030
-ruff>=0.15.0
+ruff>=0.17.8
