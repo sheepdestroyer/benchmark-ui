@@ -322,7 +322,7 @@ def test_schemas_detection_parsing_and_validation() -> None:
     assert tb_from_raw.token_usage["input_tokens"] == 3000
     assert tb_from_raw.metadata["job_id"] == "job-uuid-123"
 
-    # Normalize with explicit task_domains, repeats, metadata, and no stats token totals
+    # Normalize with explicit task_domains (incl. terminal-bench/ prefix), repeats, metadata
     tb_norm = normalize_tb41_summary(
         {"timestamp": "2027-01-01T12:00:00Z", "trials": []},
         trials=[
@@ -333,9 +333,13 @@ def test_schemas_detection_parsing_and_validation() -> None:
                 "cache_tokens": 400,
                 "output_tokens": 100,
                 "cost_usd": 0.0,
-            }
+            },
+            {
+                "task_name": "terminal-bench/batched-eval-parity",
+                "passed": True,
+            },
         ],
-        task_domains={"music-harmony": "Media"},
+        task_domains={"music-harmony": "Media", "batched-eval-parity": "ML"},
         tier="smoke",
         agent="pi",
         model="x570-llm",
@@ -345,13 +349,38 @@ def test_schemas_detection_parsing_and_validation() -> None:
         metadata={"lan_only": True},
     )
     assert tb_norm["by_domain"] == {
-        "Media": {"passed": 1, "total": 1, "pass_rate": 1.0}
+        "ML": {"passed": 1, "total": 1, "pass_rate": 1.0},
+        "Media": {"passed": 1, "total": 1, "pass_rate": 1.0},
     }
     assert tb_norm["mean_wall_s"] is None
     assert tb_norm["token_usage"]["input_tokens"] == 500
     assert tb_norm["metadata"]["lan_only"] is True
     tb_rec = parse_artifact(tb_norm)
     assert isinstance(tb_rec, TerminalBenchRecord) and tb_rec.label == "x570-smoke"
+
+    # Oracle allows empty model="" through normalize_tb41_summary & load_terminal_bench
+    tb_oracle = normalize_tb41_summary(
+        {"timestamp": "2027-01-01T12:05:00Z"},
+        trials=[
+            {
+                "task_name": "terminal-bench/wal-recovery-ordering",
+                "passed": True,
+            }
+        ],
+        task_domains={"wal-recovery-ordering": "Software"},
+        tier="smoke",
+        agent="oracle",
+        model="",
+        host="x570",
+    )
+    assert tb_oracle["model"] == ""
+    assert tb_oracle["label"] == "x570-oracle-smoke"
+    assert tb_oracle["by_domain"] == {
+        "Software": {"passed": 1, "total": 1, "pass_rate": 1.0}
+    }
+    tb_oracle_rec = parse_artifact(tb_oracle)
+    assert isinstance(tb_oracle_rec, TerminalBenchRecord)
+    assert tb_oracle_rec.agent == "oracle" and tb_oracle_rec.model == ""
 
     # Empty trials fallback uses stats counts
     tb_empty = normalize_tb41_summary(

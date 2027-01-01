@@ -1,0 +1,15 @@
+services:
+  main:
+    extra_hosts:
+      - "llm-routing.vendeuvre.lan:host-gateway"
+    volumes:
+      - type: bind
+        source: /mnt/DATA/boy/prod/haproxy/certs/ca-bundle.crt
+        target: /etc/ssl/certs/ca-bundle.crt
+        read_only: true
+        bind:
+          selinux: z
+    environment:
+      SSL_CERT_FILE: /etc/ssl/certs/ca-bundle.crt
+      REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-bundle.crt
+      NODE_EXTRA_CA_CERTS: /etc/ssl/certs/ca-bundle.crt

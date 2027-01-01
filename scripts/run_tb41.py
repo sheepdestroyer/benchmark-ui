@@ -8,8 +8,9 @@ Enforces x570 operational safety guardrails:
   - Verifies SELinux ``container_file_t`` on ``--jobs-dir`` (or runs ``chcon -R -t container_file_t``)
   - Wraps execution in ``systemd-run --user --scope -p MemoryHigh=70G -p MemoryMax=80G -p CPUQuota=2400%``
     (skippable via ``--no-scope`` for tests)
-  - Passes ``--env podman``, ``--delete``, ``--timeout-multiplier 0.125`` (3600s cap), and unique
-    per-trial ``x-session-id`` (``tb41-<trial_id>``)
+  - Passes ``--env podman``, ``--delete``, ``--agent-timeout-multiplier 0.125`` (preserving full
+    verifier timeouts), ``terminal-bench/<task>`` task filters, ``PODMAN_COMPOSE_WARNING_LOGS=false``
+    + LAN CA bundle env, ``pi`` TLS/DNS compose overlay, and per-trial unique ``x-session-id``
   - Summarizes Harbor outputs into ``terminal-bench-v1`` JSON for Benchmark UI history
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,10 +34,20 @@ from core.storage import atomic_write_json
 from utils import validate_endpoint_url
 
 DEFAULT_DATASET = "terminal-bench/terminal-bench-cpu-only@4.1.0"
+TASK_ORG_PREFIX = "terminal-bench/"
 DEFAULT_ENDPOINT = "https://llm-routing.vendeuvre.lan/v1"
 DEFAULT_JOBS_DIR = Path("/mnt/DATA/boy/prod/benchmark-ui/data/tb41_jobs")
+DEFAULT_CA_BUNDLE = Path("/mnt/DATA/boy/prod/haproxy/certs/ca-bundle.crt")
+CONTAINER_CA_BUNDLE = "/etc/ssl/certs/ca-bundle.crt"
+DEFAULT_PI_COMPOSE_OVERLAY = Path(
+    "/mnt/DATA/boy/dev/tb41-runs/tb41-lan-tls-overlay.yaml"
+)
+REFERENCE_PI_COMPOSE_OVERLAY = Path(__file__).with_name("tb41-lan-tls-overlay.yaml")
+DEFAULT_PI_CONTEXT_WINDOW = 1048576
+DEFAULT_PI_MAX_OUTPUT_TOKENS = 16384
 DEFAULT_REPEATS = 3
-DEFAULT_TIMEOUT_MULTIPLIER = 0.125
+DEFAULT_AGENT_TIMEOUT_MULTIPLIER = 0.125
+DEFAULT_TIMEOUT_MULTIPLIER = DEFAULT_AGENT_TIMEOUT_MULTIPLIER
 DEFAULT_API_KEY_NAME = "ROUTER_API_KEY"
 SCOPE_PROPERTIES: tuple[str, ...] = (
     "MemoryHigh=70G",
@@ -342,6 +354,37 @@ def cleanup_jobs_dir(target_dir: Path) -> bool:
     return True
 
 
+def build_harbor_env(
+    base_env: dict[str, str] | None = None,
+    *,
+    ca_bundle: Path = DEFAULT_CA_BUNDLE,
+) -> dict[str, str]:
+    """Build Harbor subprocess env (suppress podman-compose banner & trust LAN CA)."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["PODMAN_COMPOSE_WARNING_LOGS"] = "false"
+    if ca_bundle.is_file():
+        ca_str = str(ca_bundle)
+        env["SSL_CERT_FILE"] = ca_str
+        env["REQUESTS_CA_BUNDLE"] = ca_str
+    return env
+
+
+def ensure_pi_compose_overlay(
+    overlay_path: Path = DEFAULT_PI_COMPOSE_OVERLAY,
+    *,
+    reference_path: Path = REFERENCE_PI_COMPOSE_OVERLAY,
+) -> Path:
+    """Ensure the Podman compose TLS/DNS overlay YAML exists for ``pi`` runs."""
+    if overlay_path.is_file():
+        return overlay_path
+    overlay_path.parent.mkdir(parents=True, exist_ok=True)
+    overlay_path.write_text(
+        reference_path.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    return overlay_path
+
+
 def build_harbor_command(
     *,
     tier: str,
@@ -353,9 +396,12 @@ def build_harbor_command(
     dataset: str = DEFAULT_DATASET,
     repeats: int = DEFAULT_REPEATS,
     n_concurrent: int | None = None,
-    timeout_multiplier: float = DEFAULT_TIMEOUT_MULTIPLIER,
+    agent_timeout_multiplier: float = DEFAULT_AGENT_TIMEOUT_MULTIPLIER,
     api_key_name: str | None = DEFAULT_API_KEY_NAME,
     trial_id: str | None = None,
+    extra_docker_compose: Path | None = DEFAULT_PI_COMPOSE_OVERLAY,
+    pi_context_window: int = DEFAULT_PI_CONTEXT_WINDOW,
+    pi_max_output_tokens: int = DEFAULT_PI_MAX_OUTPUT_TOKENS,
     allow_cloud: bool = False,
     no_scope: bool = False,
     harbor_bin: str = "harbor",
@@ -374,9 +420,9 @@ def build_harbor_command(
     )
     if resolved_conc < 1:
         raise ValueError(f"n_concurrent must be >= 1, got {resolved_conc}")
-    if timeout_multiplier <= 0.0 or timeout_multiplier > 1.0:
+    if agent_timeout_multiplier <= 0.0 or agent_timeout_multiplier > 1.0:
         raise ValueError(
-            f"timeout_multiplier must be in (0.0, 1.0], got {timeout_multiplier}"
+            f"agent_timeout_multiplier must be in (0.0, 1.0], got {agent_timeout_multiplier}"
         )
 
     enforce_lan_guardrails(endpoint, model, agent=agent, allow_cloud=allow_cloud)
@@ -398,51 +444,50 @@ def build_harbor_command(
         str(repeats),
         "-n",
         str(resolved_conc),
-        "--timeout-multiplier",
-        str(timeout_multiplier),
+        "--agent-timeout-multiplier",
+        str(agent_timeout_multiplier),
         "--delete",
         "--yes",
     ]
 
     if tier != "all":
         for task in tasks:
-            cmd.extend(["-i", task])
+            cmd.extend(["-i", f"{TASK_ORG_PREFIX}{task}"])
 
     if agent != "oracle":
         assert model is not None
-        session_id = make_trial_session_id(trial_id)
-        extra_headers: dict[str, str] = {"x-session-id": session_id}
-        if not allow_cloud:
-            extra_headers["X-Lan-Only"] = "true"
-
         cmd.extend(["-m", model.strip(), "--base-url", endpoint.strip().rstrip("/")])
         if api_key_name and api_key_name.strip():
             cmd.extend(["--api-key-name", api_key_name.strip()])
 
         if agent == "terminus-2":
-            cmd.extend(
-                [
-                    "--ak",
-                    'session_id_headers=["x-session-id"]',
-                    "--ak",
-                    f"llm_call_kwargs={json.dumps({'extra_headers': extra_headers}, separators=(',', ':'))}",
-                ]
-            )
-            if trial_id:
-                cmd.extend(["--ak", f"session_id={session_id}"])
+            cmd.extend(["--ak", 'session_id_headers=["x-session-id"]'])
+            if not allow_cloud:
+                cmd.extend(
+                    [
+                        "--ak",
+                        f"llm_call_kwargs={json.dumps({'extra_headers': {'X-Lan-Only': 'true'}}, separators=(',', ':'))}",
+                    ]
+                )
+            if trial_id and repeats == 1:
+                cmd.extend(["--ak", f"session_id={make_trial_session_id(trial_id)}"])
         else:
+            if extra_docker_compose is not None:
+                cmd.extend(["--extra-docker-compose", str(extra_docker_compose)])
             cmd.extend(
                 [
                     "--api-format",
                     "openai_chat_completions",
                     "--ak",
-                    f"config={json.dumps({'headers': extra_headers}, separators=(',', ':'))}",
+                    f"context_window={pi_context_window}",
+                    "--ak",
+                    f"max_output_tokens={pi_max_output_tokens}",
                     "--ae",
-                    f"TB41_SESSION_ID={session_id}",
+                    f"NODE_EXTRA_CA_CERTS={CONTAINER_CA_BUNDLE}",
+                    "--ae",
+                    f"SSL_CERT_FILE={CONTAINER_CA_BUNDLE}",
                 ]
             )
-            if not allow_cloud:
-                cmd.extend(["--ae", "X_LAN_ONLY=true"])
 
     if no_scope:
         return cmd
@@ -533,9 +578,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
     parser.add_argument("--n-concurrent", type=int, default=None)
     parser.add_argument(
-        "--timeout-multiplier", type=float, default=DEFAULT_TIMEOUT_MULTIPLIER
+        "--agent-timeout-multiplier",
+        "--timeout-multiplier",
+        dest="agent_timeout_multiplier",
+        type=float,
+        default=DEFAULT_AGENT_TIMEOUT_MULTIPLIER,
+        help="Multiplier for Harbor agent timeout (preserves full verifier timeout)",
     )
     parser.add_argument("--trial-id", default=None)
+    parser.add_argument(
+        "--extra-docker-compose",
+        type=Path,
+        default=DEFAULT_PI_COMPOSE_OVERLAY,
+        help="Podman compose TLS/DNS overlay YAML for pi runs (auto-written if missing)",
+    )
     parser.add_argument("--host", default="x570")
     parser.add_argument("--label", default="")
     parser.add_argument("--output", type=Path, default=None)
@@ -586,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
             dataset=args.dataset,
             tier=args.tier,
             agent=args.agent,
-            model=args.model,
+            model="" if args.agent == "oracle" else args.model,
             host=args.host,
             repeats=args.repeats,
             label=args.label,
@@ -616,9 +672,10 @@ def main(argv: list[str] | None = None) -> int:
         dataset=args.dataset,
         repeats=args.repeats,
         n_concurrent=args.n_concurrent,
-        timeout_multiplier=args.timeout_multiplier,
+        agent_timeout_multiplier=args.agent_timeout_multiplier,
         api_key_name=args.api_key_name,
         trial_id=args.trial_id,
+        extra_docker_compose=args.extra_docker_compose,
         allow_cloud=args.allow_cloud,
         no_scope=args.no_scope,
         harbor_bin=args.harbor_bin,
@@ -629,7 +686,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ensure_selinux_context(args.jobs_dir)
-    proc = subprocess.run(cmd, check=False)
+    if args.agent == "pi":
+        ensure_pi_compose_overlay(args.extra_docker_compose)
+    proc = subprocess.run(cmd, env=build_harbor_env(), check=False)
     job_dir = args.jobs_dir / job_name
     if job_dir.is_dir():
         summary = summarize_harbor_job(
