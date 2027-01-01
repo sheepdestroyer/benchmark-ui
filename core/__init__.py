@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-BENCHMARK_UI_VERSION = "2.0.0"
+BENCHMARK_UI_VERSION = "2.1.0"
 
 __all__ = ["BENCHMARK_UI_VERSION"]

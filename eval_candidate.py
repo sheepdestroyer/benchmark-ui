@@ -1101,9 +1101,17 @@ def capture_deployment_tuple(
     model: str,
     *,
     api_key: str | None = None,
+    engine_override: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Probe the target endpoint and serialize its DeploymentTuple provenance."""
-    dt = deployment_tuple.detect_engine_from_endpoint(endpoint, model, api_key=api_key)
+    dt = deployment_tuple.detect_engine_from_endpoint(
+        endpoint,
+        model,
+        engine_override=engine_override,
+        api_key=api_key,
+        extra_meta=extra_meta,
+    )
     return deployment_tuple.deployment_tuple_to_dict(dt)
 
 
@@ -1143,6 +1151,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--output", required=True)
     ap.add_argument("--save-to-history", default=None)
     ap.add_argument("--api-key", default=None)
+    ap.add_argument(
+        "--engine",
+        default=None,
+        help="Explicit inference engine override (e.g. llama.cpp, glimmer-turbo, llamAmpere, basalt)",
+    )
+    ap.add_argument(
+        "--extra-meta",
+        default=None,
+        help="JSON object string or @path.json merged into deployment_tuple metadata",
+    )
     return ap
 
 
@@ -1153,6 +1171,7 @@ def main(argv: list[str] | None = None) -> int:
     api_key = (
         args.api_key or os.environ.get("API_KEY") or os.environ.get("OPENAI_API_KEY")
     )
+    parsed_extra_meta = deployment_tuple.parse_extra_meta(args.extra_meta)
     prof = PROFILES[args.profile]
     contexts = [int(x) for x in args.contexts.split(",") if x.strip()]
     fixtures_dir = ensure_eval_fixtures(
@@ -1176,7 +1195,11 @@ def main(argv: list[str] | None = None) -> int:
         }
     if "deployment_tuple" not in out:
         out["deployment_tuple"] = capture_deployment_tuple(
-            endpoint, args.model, api_key=api_key
+            endpoint,
+            args.model,
+            api_key=api_key,
+            engine_override=args.engine,
+            extra_meta=parsed_extra_meta,
         )
 
     def _save() -> None:

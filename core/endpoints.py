@@ -27,11 +27,6 @@ DEFAULT_ENDPOINTS: tuple[dict[str, str], ...] = (
         "url": "https://llm-routing.vendeuvre.lan",
         "api_key": "",
     },
-    {
-        "name": "llama-router",
-        "url": "https://llama.vendeuvre.lan",
-        "api_key": "",
-    },
 )
 
 

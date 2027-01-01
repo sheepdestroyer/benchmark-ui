@@ -25,16 +25,15 @@ def test_endpoints_crud_and_defaults(tmp_path: Path) -> None:
         "x570-llm",
         "gx10-llm",
         "LLM-Routing",
-        "llama-router",
     ]
     assert defaults[0]["url"] == "https://x570-llm.vendeuvre.lan"
 
     ep_file.write_text("{bad", encoding="utf-8")
-    assert len(ep_mod.load_endpoints(ep_file)) == 4
+    assert len(ep_mod.load_endpoints(ep_file)) == 3
     ep_file.write_text('{"not": "a list"}', encoding="utf-8")
-    assert len(ep_mod.load_endpoints(ep_file)) == 4
+    assert len(ep_mod.load_endpoints(ep_file)) == 3
     ep_file.write_text(json.dumps(["bad", {"name": "", "url": ""}]), encoding="utf-8")
-    assert len(ep_mod.load_endpoints(ep_file)) == 4
+    assert len(ep_mod.load_endpoints(ep_file)) == 3
 
     # Save with SSRF check + 0600 perms
     saved = ep_mod.save_endpoints(
