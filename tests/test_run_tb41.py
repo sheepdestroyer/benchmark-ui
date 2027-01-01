@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import utils
 from core.schemas import TB41_SCHEMA_VERSION
 from scripts import run_tb41 as tb
+
+
+@pytest.fixture(autouse=True)
+def _mock_offline_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep endpoint validation deterministic on hosted CI without LAN DNS."""
+
+    def _fake_getaddrinfo(host: str, port: Any, *args: Any, **kwargs: Any) -> list[Any]:
+        mapping = {
+            "llm-routing.vendeuvre.lan": "192.168.0.35",
+            "x570-llm.vendeuvre.lan": "192.168.0.35",
+            "gx10-llm.vendeuvre.lan": "192.168.0.31",
+            "openrouter.ai": "104.18.0.1",
+            "192.168.0.31": "192.168.0.31",
+            "8.8.8.8": "8.8.8.8",
+        }
+        ip = mapping.get(str(host).lower())
+        if ip is None:  # pragma: no cover
+            raise socket.gaierror("unmocked host")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    monkeypatch.setattr(utils.socket, "getaddrinfo", _fake_getaddrinfo)
 
 
 def test_tiers_domains_and_dataset_validation() -> None:
