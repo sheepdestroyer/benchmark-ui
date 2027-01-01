@@ -24,6 +24,33 @@ def test_routing_client_dashboard_and_switchyard(
     assert rc._is_local_model("openai/gpt-6.2-sol") is False
     assert rc._safe_int(True) == 0 and rc._safe_int(42.9) == 42
     assert rc._safe_float(False) == 0.0 and rc._safe_float(1.5) == 1.5
+    assert rc._parse_iso_timestamp(None) is None
+    assert rc._parse_iso_timestamp("  ") is None
+    assert rc._parse_iso_timestamp("not-a-date") is None
+    assert rc._parse_iso_timestamp("2027-01-01T06:00:00Z") is not None
+    assert rc._parse_iso_timestamp("2027-01-01T06:00:00") is not None
+    assert rc._extract_score_trace_id({"traceId": " t1 "}) == "t1"
+    assert rc._extract_score_trace_id({"subject": {"id": " t2 "}}) == "t2"
+    assert rc._extract_score_trace_id({"subject": {"id": " "}}) == ""
+    assert rc._extract_score_trace_id({}) == ""
+    assert rc._is_litellm_observation({"name": "litellm_request"}) is True
+    assert rc._is_litellm_observation({"metadata": {"scope.name": "litellm"}}) is True
+    assert (
+        rc._is_litellm_observation(
+            {"metadata": {"resourceAttributes.service.name": "litellm"}}
+        )
+        is True
+    )
+    assert (
+        rc._is_litellm_observation(
+            {
+                "name": "LLM call",
+                "metadata": {"resourceAttributes.service.name": "hermes-agent"},
+            }
+        )
+        is False
+    )
+    assert rc._is_litellm_observation({"name": "LLM call"}) is False
 
     ok_resp = MagicMock(raise_for_status=MagicMock())
     ok_resp.json.return_value = {"switchyard": {"total": 10}}
@@ -62,8 +89,10 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
     )
     assert bad_host["available"] is False and bad_host["reason"] == "invalid_host"
 
-    # Cursor-paginated observations + v3 scores; record every request to assert
-    # canonical v4 URLs/fields and that cursors (not page params) drive paging.
+    # Cursor-paginated observations + per-rubric v3 scores; record every request
+    # to assert canonical v4 URLs/fields, Hermes/LiteLLM dedup, cache_hit_pct
+    # denominator (input + cached), router-aggregate-kpis/9999-12-31 exclusion,
+    # and openrouter_billed_cost_usd folding.
     calls: list[tuple[str, dict[str, Any]]] = []
 
     def _resp(body: Any) -> MagicMock:
@@ -74,21 +103,70 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
     obs_p1 = _resp(
         {
             "data": [
+                # LiteLLM span for x570-llm (paired with Hermes duplicate below)
                 {
+                    "name": "litellm_request",
+                    "traceId": "trace-local-1",
                     "model": "x570-llm",
+                    "startTime": "2027-01-01T06:00:00.200Z",
                     "totalCost": 0.0,
+                    "metadata": {"scope.name": "litellm"},
                     "usageDetails": {
                         "input": 1000,
-                        "cached_tokens": 800,
+                        "input_cached_tokens": 9000,
                         "output": 100,
                     },
                 },
+                # Duplicate Hermes span (same model + total prompt + output, 40ms earlier, diff traceId)
                 {
+                    "name": "LLM call",
+                    "traceId": "trace-hermes-dup-1",
+                    "model": "x570-llm",
+                    "startTime": "2027-01-01T06:00:00.160Z",
+                    "totalCost": None,
+                    "metadata": {"resourceAttributes.service.name": "hermes-agent"},
+                    "usageDetails": {
+                        "input": 1000,
+                        "cache_read_input_tokens": 9000,
+                        "output": 100,
+                    },
+                },
+                # LiteLLM span for openrouter-auto with $0.00 obs cost (billed via score)
+                {
+                    "name": "litellm_request",
+                    "traceId": "trace-or-1",
+                    "model": "openrouter-auto",
+                    "startTime": "2027-01-01T06:01:00.100Z",
+                    "totalCost": 0.0,
+                    "metadata": {"scope.name": "litellm"},
+                    "usageDetails": {
+                        "input": 500,
+                        "cache_creation_input_tokens": 500,
+                        "output": 50,
+                    },
+                },
+                # Duplicate Hermes span on SAME traceId as trace-or-1
+                {
+                    "name": "LLM call",
+                    "traceId": "trace-or-1",
+                    "model": "openrouter-auto",
+                    "startTime": "2027-01-01T06:01:00.050Z",
+                    "totalCost": None,
+                    "usageDetails": {
+                        "input": 1000,
+                        "output": 50,
+                    },
+                },
+                # Already-priced cloud observation (should NOT be double-counted by OR score)
+                {
+                    "name": "litellm_request",
+                    "traceId": "trace-priced-1",
                     "model": "meta/muse-ember-1.1",
+                    "startTime": "2027-01-01T06:02:00.000Z",
                     "calculatedTotalCost": 0.01,
                     "usageDetails": {
                         "input": 500,
-                        "cache_read_input_tokens": 200,
+                        "cached_tokens": 500,
                         "output": 50,
                     },
                 },
@@ -99,55 +177,163 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
     obs_p2 = _resp(
         {
             "data": [
+                # Non-LiteLLM direct span (e.g. direct planner or >5s away) MUST be kept
                 {
+                    "name": "LLM call",
+                    "traceId": "",
                     "model": "x570-llm",
+                    "startTime": "2027-01-01T06:10:00.000Z",
                     "totalCost": 0.0,
-                    "usageDetails": {"input": 10, "output": 5},
+                    "usageDetails": {"input": 500, "output": 5},
                 }
             ],
             "meta": {},
         }
     )
-    scores_p1 = _resp(
-        {
-            "data": [
+
+    score_pages_by_name: dict[str, list[MagicMock]] = {
+        "raven_delegation_quality": [
+            _resp(
                 {
-                    "name": "raven_delegation_quality",
-                    "dataType": "NUMERIC",
-                    "value": 4.5,
-                    "metadata": {},
-                    "subject": {"kind": "trace", "id": "trace-1"},
-                },
-                {
-                    "name": "raven_routing_regret",
-                    "dataType": "CATEGORICAL",
-                    "value": "appropriate",
-                    "metadata": {},
-                    "subject": {"kind": "trace", "id": "trace-1"},
-                },
-            ],
-            "meta": {"limit": 100, "cursor": "scores-cursor-1"},
-        }
-    )
-    scores_p2 = _resp(
-        {
-            "data": [
-                {
-                    "name": "raven_task_completed",
-                    "dataType": "BOOLEAN",
-                    "value": True,
-                    "metadata": {},
-                    "subject": {"kind": "trace", "id": "trace-2"},
+                    "data": [
+                        {
+                            "id": "sc-1",
+                            "name": "raven_delegation_quality",
+                            "dataType": "NUMERIC",
+                            "value": 4.5,
+                            "timestamp": "2027-01-01T06:05:00Z",
+                            "metadata": {},
+                            "subject": {"kind": "trace", "id": "trace-1"},
+                        },
+                        # Duplicate ID should be deduped
+                        {
+                            "id": "sc-1",
+                            "name": "raven_delegation_quality",
+                            "dataType": "NUMERIC",
+                            "value": 4.5,
+                            "timestamp": "2027-01-01T06:05:00Z",
+                            "subject": {"kind": "trace", "id": "trace-1"},
+                        },
+                        # Polluting router-aggregate-kpis & 9999-12-31 rows MUST be filtered out
+                        {
+                            "id": "sc-kpi",
+                            "name": "raven_delegation_quality",
+                            "dataType": "NUMERIC",
+                            "value": 0.0,
+                            "timestamp": "2027-01-01T06:05:00Z",
+                            "subject": {"kind": "trace", "id": "router-aggregate-kpis"},
+                        },
+                        {
+                            "id": "sc-future",
+                            "name": "raven_delegation_quality",
+                            "dataType": "NUMERIC",
+                            "value": 0.0,
+                            "timestamp": "9999-12-31T23:59:59.000Z",
+                            "subject": {"kind": "trace", "id": "trace-future"},
+                        },
+                    ],
+                    "meta": {"limit": 100, "cursor": "scores-cursor-1"},
                 }
-            ],
-            "meta": {"limit": 100},
-        }
-    )
-    resps = iter([obs_p1, obs_p2, scores_p1, scores_p2])
+            ),
+            _resp({"data": [], "meta": {"limit": 100}}),
+        ],
+        "raven_routing_regret": [
+            _resp(
+                {
+                    "data": [
+                        {
+                            "name": "raven_routing_regret",
+                            "dataType": "CATEGORICAL",
+                            "value": "appropriate",
+                            "timestamp": "2027-01-01T06:05:00Z",
+                            "subject": {"kind": "trace", "id": "trace-1"},
+                        }
+                    ],
+                    "meta": {"limit": 100},
+                }
+            )
+        ],
+        "raven_task_completed": [
+            _resp(
+                {
+                    "data": [
+                        {
+                            "id": "sc-tc-1",
+                            "name": "raven_task_completed",
+                            "dataType": "NUMERIC",
+                            "value": 0.92,
+                            "timestamp": "2027-01-01T06:05:00Z",
+                            "subject": {"kind": "trace", "id": "trace-2"},
+                        }
+                    ],
+                    "meta": {"limit": 100},
+                }
+            )
+        ],
+        "openrouter_billed_cost_usd": [
+            _resp(
+                {
+                    "data": [
+                        # Folds into existing openrouter-auto bucket
+                        {
+                            "id": "or-1",
+                            "name": "openrouter_billed_cost_usd",
+                            "dataType": "NUMERIC",
+                            "value": 0.0025,
+                            "timestamp": "2027-01-01T06:01:05Z",
+                            "metadata": {"requested_model": "openrouter-auto"},
+                            "subject": {"kind": "trace", "id": "trace-or-1"},
+                        },
+                        # Already priced on trace-priced-1 -> skipped (no double count)
+                        {
+                            "id": "or-dup-priced",
+                            "name": "openrouter_billed_cost_usd",
+                            "dataType": "NUMERIC",
+                            "value": 0.01,
+                            "timestamp": "2027-01-01T06:02:05Z",
+                            "metadata": {"requested_model": "meta/muse-ember-1.1"},
+                            "subject": {"kind": "trace", "id": "trace-priced-1"},
+                        },
+                        # Zero cost -> ignored
+                        {
+                            "id": "or-zero",
+                            "name": "openrouter_billed_cost_usd",
+                            "dataType": "NUMERIC",
+                            "value": 0.0,
+                            "timestamp": "2027-01-01T06:02:10Z",
+                            "subject": {"kind": "trace", "id": "trace-zero"},
+                        },
+                        # Creates new bucket when observation fell outside page window
+                        {
+                            "id": "or-older",
+                            "name": "openrouter_billed_cost_usd",
+                            "dataType": "NUMERIC",
+                            "value": 0.05,
+                            "timestamp": "2026-12-31T12:00:00Z",
+                            "metadata": {
+                                "openrouter_served_model": "openai/gpt-6.2-sol"
+                            },
+                            "subject": {"kind": "trace", "id": "trace-older"},
+                        },
+                    ],
+                    "meta": {"limit": 100},
+                }
+            )
+        ],
+    }
+
+    obs_iter = iter([obs_p1, obs_p2])
+    score_iters = {k: iter(v) for k, v in score_pages_by_name.items()}
 
     def _recording_get(url: str, **kwargs: Any) -> MagicMock:
-        calls.append((url, dict(kwargs.get("params") or {})))
-        return next(resps)
+        params = dict(kwargs.get("params") or {})
+        calls.append((url, params))
+        if url.endswith("/v2/observations"):
+            return next(obs_iter)
+        score_name = str(params.get("name") or "")
+        if score_name in score_iters:
+            return next(score_iters[score_name])
+        return _resp({"data": [], "meta": {"limit": 100}})
 
     monkeypatch.setattr(rc.requests, "get", _recording_get)
 
@@ -155,30 +341,81 @@ def test_routing_client_langfuse_all_paths(monkeypatch: pytest.MonkeyPatch) -> N
         host="http://127.0.0.1:3001", public_key="pk", secret_key="sk", hours=24
     )
     assert summary["available"] is True
-    assert summary["observations_count"] == 3
-    assert summary["scores_count"] == 3
-    assert summary["local_calls"] == 2 and summary["cloud_calls"] == 1
-    assert summary["total_cost_usd"] == 0.01
+    # 6 raw observations - 2 Hermes duplicates = 4 unique observations
+    assert summary["observations_count"] == 4
+    assert summary["deduplicated_count"] == 2
+    # 1 delegation + 1 regret + 1 task_completed + 4 OR cost rows = 7 filtered scores
+    assert summary["scores_count"] == 7
+    assert summary["local_calls"] == 2 and summary["cloud_calls"] == 2
+    # Total cost = 0.01 (obs) + 0.0025 (or-1) + 0.05 (or-older) = 0.0625
+    assert summary["total_cost_usd"] == 0.0625
+    # Uncached prompt = 1000 + (500+500) + 500 + 500 = 3000; cached = 9000 + 500 = 9500
+    # cache_hit_pct = 9500 / (3000 + 9500) * 100 = 76.0% (NOT clamped to 100%!)
+    assert summary["prompt_tokens"] == 3000
+    assert summary["cached_tokens"] == 9500
+    assert summary["cache_hit_pct"] == 76.0
+    by_model_map = {row["model"]: row for row in summary["by_model"]}
+    assert by_model_map["openrouter-auto"]["cost_usd"] == 0.0025
+    assert by_model_map["openai/gpt-6.2-sol"]["cost_usd"] == 0.05
+    assert by_model_map["meta/muse-ember-1.1"]["cost_usd"] == 0.01
     assert summary["rubrics"]["numeric"]["raven_delegation_quality"]["mean"] == 4.5
     assert summary["rubrics"]["categorical"]["raven_routing_regret"] == {
         "appropriate": 1
     }
     assert summary["rubrics"]["categorical"]["raven_task_completed"] == {"true": 1}
 
-    assert [u for u, _ in calls] == [
-        "http://127.0.0.1:3001/api/public/v2/observations",
-        "http://127.0.0.1:3001/api/public/v2/observations",
-        "http://127.0.0.1:3001/api/public/v3/scores",
-        "http://127.0.0.1:3001/api/public/v3/scores",
-    ]
-    assert calls[0][1]["fields"] == "core,basic,usage,model"
-    assert calls[1][1]["fields"] == "core,basic,usage,model"
-    assert calls[2][1]["fields"] == "details,subject"
-    assert calls[3][1]["fields"] == "details,subject"
-    assert "cursor" not in calls[0][1] and "cursor" not in calls[2][1]
-    assert calls[1][1]["cursor"] == "obs-cursor-1"
-    assert calls[3][1]["cursor"] == "scores-cursor-1"
+    obs_calls = [p for u, p in calls if u.endswith("/v2/observations")]
+    score_calls = [p for u, p in calls if u.endswith("/v3/scores")]
+    assert len(obs_calls) == 2
+    assert obs_calls[0]["fields"] == "core,basic,usage,model,metadata"
+    assert obs_calls[1]["cursor"] == "obs-cursor-1"
+    assert {p["name"] for p in score_calls} == set(rc.LANGFUSE_TRACKED_SCORE_NAMES)
+    assert all(p["fields"] == "details,subject" for p in score_calls)
+    assert all("toTimestamp" in p for p in score_calls)
+    assert any(p.get("cursor") == "scores-cursor-1" for p in score_calls)
     assert all("page" not in params for _, params in calls)
+
+    # Dedup edge: two identical LiteLLM spans followed by two client spans exercises used_litellm skip
+    dedup_edge, dropped_edge = rc._deduplicate_observations(
+        [
+            {
+                "name": "litellm_request",
+                "traceId": "t-a",
+                "model": "x570-llm",
+                "startTime": "2027-01-01T06:00:00Z",
+                "usageDetails": {"input": 100, "output": 10},
+            },
+            {
+                "name": "litellm_request",
+                "traceId": "t-b",
+                "model": "x570-llm",
+                "startTime": "2027-01-01T06:00:01Z",
+                "usageDetails": {"input": 100, "output": 10},
+            },
+            {
+                "name": "LLM call",
+                "traceId": "c-unmatched",
+                "model": "x570-llm",
+                "startTime": "2027-01-01T06:05:00Z",
+                "usageDetails": {"input": 999, "output": 50},
+            },
+            {
+                "name": "LLM call",
+                "traceId": "c-a",
+                "model": "x570-llm",
+                "startTime": "2027-01-01T06:00:00Z",
+                "usageDetails": {"input": 100, "output": 10},
+            },
+            {
+                "name": "LLM call",
+                "traceId": "c-b",
+                "model": "x570-llm",
+                "startTime": "2027-01-01T06:00:01Z",
+                "usageDetails": {"input": 100, "output": 10},
+            },
+        ]
+    )
+    assert len(dedup_edge) == 3 and dropped_edge == 2
 
     # Cursor paging: natural max_pages exit while cursor is still present
     full_page = _resp({"data": [{"model": "m"}] * 2, "meta": {"cursor": "c1"}})

@@ -205,3 +205,93 @@ def test_detect_engine_basalt_strata_llamacpp_and_unknown():
             props_payload={},
         )
         assert unk2.launch_env == {}
+
+
+def test_detect_glimmer_turbo_llamampere_and_parallel_meta():
+    assert dt_mod._opt_pos_int(True) is None
+    assert dt_mod._opt_pos_int(0) is None
+    assert dt_mod._opt_pos_int("2") == 2
+    assert dt_mod._opt_pos_int("0") is None
+    assert dt_mod._opt_pos_int("abc") is None
+    assert dt_mod._normalize_engine_name("  ") == ""
+    assert dt_mod._normalize_engine_name("glimmer_turbo") == "glimmer-turbo"
+    assert dt_mod._normalize_engine_name("llamampere") == "llamAmpere"
+
+    gt = dt_mod.detect_engine_from_endpoint(
+        "http://127.0.0.1:8087",
+        "x570-llm",
+        health_payload={
+            "engine": "glimmer-turbo",
+            "version": "e922afc6",
+            "split_mode": "layer",
+            "tensor_parallel": 1,
+            "data_parallel": 2,
+            "gpu_count": 2,
+            "kv_type": "q8_0",
+            "nvlink": True,
+        },
+        models_payload={"data": [{"id": "x570-llm", "owned_by": "glimmer-turbo"}]},
+        props_payload={},
+    )
+    assert gt.engine == "glimmer-turbo"
+    assert gt.split_mode == "layer"
+    assert gt.tensor_parallel == 1
+    assert gt.data_parallel == 2
+    assert gt.gpu_count == 2
+    assert gt.kv_type == "q8_0"
+    assert gt.kv_quant == "q8_0"
+    assert gt.nvlink is True
+
+    la = dt_mod.detect_engine_from_endpoint(
+        "http://127.0.0.1:8087",
+        "x570-llm",
+        health_payload={},
+        models_payload={
+            "data": [
+                {
+                    "id": "x570-llm",
+                    "owned_by": "llamAmpere",
+                    "status": {
+                        "args": [
+                            "-sm",
+                            "row",
+                            "-tp",
+                            "2",
+                            "-dp",
+                            "1",
+                            "--cache-type-k",
+                            "q4_0",
+                        ]
+                    },
+                }
+            ]
+        },
+        props_payload={"build_info": "llamAmpere-v1.0"},
+        extra_meta={"gpu_count": 2, "nvlink": True},
+    )
+    assert la.engine == "llamAmpere"
+    assert la.split_mode == "row"
+    assert la.tensor_parallel == 2
+    assert la.data_parallel == 1
+    assert la.gpu_count == 2
+    assert la.kv_quant == "q4_0"
+    assert la.kv_type == "q4_0"
+    assert la.nvlink is True
+
+    override_la = dt_mod.detect_engine_from_endpoint(
+        "http://127.0.0.1:8087",
+        "x570-llm",
+        engine_override="llam-ampere",
+        health_payload={},
+        models_payload={"data": []},
+        props_payload={"engine": "llamAmpere"},
+        extra_meta={
+            "split_mode": "tensor",
+            "tensor_parallel": 2,
+            "data_parallel": 1,
+            "kv_type": "fp8",
+        },
+    )
+    assert override_la.engine == "llamAmpere"
+    assert override_la.kv_quant == "fp8"
+    assert override_la.kv_type == "fp8"

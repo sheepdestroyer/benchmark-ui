@@ -815,11 +815,17 @@ def test_main_full_skip_and_resume(
     calls: list[str] = []
     seen_keys: list[str | None] = []
 
+    seen_dt_kwargs: list[dict[str, Any]] = []
     monkeypatch.setattr(ec, "ensure_eval_fixtures", lambda path, **k: Path(path))
     monkeypatch.setattr(
         ec,
         "capture_deployment_tuple",
-        lambda ep, m, *, api_key=None: {"engine": "llama.cpp", "host": "x570"},
+        lambda ep, m, *, api_key=None, engine_override=None, extra_meta=None: (
+            seen_dt_kwargs.append(
+                {"engine_override": engine_override, "extra_meta": extra_meta}
+            )
+            or {"engine": engine_override or "llama.cpp", "host": "x570"}
+        ),
     )
     monkeypatch.setattr(
         ec,
@@ -889,6 +895,10 @@ def test_main_full_skip_and_resume(
             str(tmp_path / "fx"),
             "--api-key",
             "cli-secret",
+            "--engine",
+            "llamAmpere",
+            "--extra-meta",
+            '{"split_mode": "row", "tensor_parallel": 2, "gpu_count": 2}',
             "--save-to-history",
             str(hist_dir),
             "--output",
@@ -898,13 +908,19 @@ def test_main_full_skip_and_resume(
     assert rc == 0
     assert calls == ["speed", "hermes_tools", "coding", "ocr", "mrcr", "hass"]
     assert seen_keys == ["cli-secret"]
+    assert seen_dt_kwargs == [
+        {
+            "engine_override": "llamAmpere",
+            "extra_meta": {"split_mode": "row", "tensor_parallel": 2, "gpu_count": 2},
+        }
+    ]
     stdout_text = capsys.readouterr().out
     assert "DONE [cand-1]" in stdout_text
     assert "Saved history copy to" in stdout_text
     assert out_file.is_file()
     saved_full = json.loads(out_file.read_text(encoding="utf-8"))
     assert saved_full["schema_version"] == "eval-candidate-v2"
-    assert saved_full["deployment_tuple"] == {"engine": "llama.cpp", "host": "x570"}
+    assert saved_full["deployment_tuple"] == {"engine": "llamAmpere", "host": "x570"}
     eval_copies = list((hist_dir / "evals").glob("cand-1_*.json"))
     assert len(eval_copies) == 1
 
@@ -977,10 +993,21 @@ def test_capture_deployment_tuple_and_save_to_history(
     monkeypatch.setattr(
         ec.deployment_tuple,
         "detect_engine_from_endpoint",
-        lambda ep, m, api_key=None: ec.deployment_tuple.DeploymentTuple(
-            engine="basalt", host="gx10", model_alias=m
+        lambda ep, m, engine_override=None, api_key=None, extra_meta=None: (
+            ec.deployment_tuple.DeploymentTuple(
+                engine=engine_override or "basalt",
+                host="gx10",
+                model_alias=m,
+                extra_meta=extra_meta or {},
+            )
         ),
     )
-    dt_dict = ec.capture_deployment_tuple("https://gx10-llm.vendeuvre.lan", "gx10-llm")
-    assert dt_dict["engine"] == "basalt"
+    dt_dict = ec.capture_deployment_tuple(
+        "https://gx10-llm.vendeuvre.lan",
+        "gx10-llm",
+        engine_override="glimmer-turbo",
+        extra_meta={"gpu_count": 2},
+    )
+    assert dt_dict["engine"] == "glimmer-turbo"
     assert dt_dict["host"] == "gx10"
+    assert dt_dict["extra_meta"] == {"gpu_count": 2}

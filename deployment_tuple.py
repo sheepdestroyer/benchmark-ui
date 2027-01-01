@@ -14,6 +14,13 @@ import requests
 
 from utils import validate_endpoint_url
 
+ENGINE_CANONICAL_NAMES: dict[str, str] = {
+    "glimmer-turbo": "glimmer-turbo",
+    "glimmer_turbo": "glimmer-turbo",
+    "llamampere": "llamAmpere",
+    "llam-ampere": "llamAmpere",
+}
+
 
 @dataclass
 class DeploymentTuple:
@@ -24,11 +31,17 @@ class DeploymentTuple:
     model_alias: str = ""
     weight_quant: str = "Unknown"
     kv_quant: str = "Unknown"
+    kv_type: str = ""
     routing_mode: str = "unknown"
     speculative_mode: str = "none"
     thinking_default: bool | None = None
     parallel_slots: int | None = None
     max_context: int | None = None
+    split_mode: str = ""
+    tensor_parallel: int | None = None
+    data_parallel: int | None = None
+    gpu_count: int | None = None
+    nvlink: bool | None = None
     host: str = ""
     hardware_profile: str = ""
     launch_env: dict[str, str] = field(default_factory=dict)
@@ -100,6 +113,63 @@ def _infer_quant_from_strings(*values: str) -> str:
     return match.group(1) if match else "Unknown"
 
 
+def _normalize_engine_name(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return ""
+    return ENGINE_CANONICAL_NAMES.get(cleaned, cleaned)
+
+
+def _opt_pos_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def _extract_cli_arg(args: list[Any], flags: tuple[str, ...]) -> str:
+    for idx, token in enumerate(args):
+        if token in flags and idx + 1 < len(args):
+            return str(args[idx + 1])
+    return ""
+
+
+def _detect_engine_name(
+    *,
+    health: dict[str, Any] | None,
+    model_entry: dict[str, Any],
+    props: dict[str, Any] | None,
+    host: str,
+) -> str:
+    owned_by = str(model_entry.get("owned_by") or "").lower()
+    hint_parts = [owned_by]
+    if health:
+        for key in ("engine", "backend", "server", "version", "build"):
+            val = health.get(key)
+            if isinstance(val, str) and val:
+                hint_parts.append(val.lower())
+    if props:
+        for key in ("build_info", "engine", "backend"):
+            val = props.get(key)
+            if isinstance(val, str) and val:
+                hint_parts.append(val.lower())
+    hints = " ".join(hint_parts)
+
+    if "glimmer-turbo" in hints or "glimmer_turbo" in hints:
+        return "glimmer-turbo"
+    if "llamampere" in hints or "llam-ampere" in hints:
+        return "llamAmpere"
+    if health and ("max_context" in health or "loaded" in health):
+        return "basalt" if "basalt" in owned_by or host == "gx10" else "strata"
+    if props or "status" in model_entry or "llamacpp" in owned_by:
+        return "llama.cpp"
+    if "strata" in owned_by:
+        return "strata"
+    return "unknown"
+
+
 def detect_engine_from_endpoint(
     endpoint: str,
     model_alias: str,
@@ -135,15 +205,22 @@ def detect_engine_from_endpoint(
     meta = dict(extra_meta or {})
     host, hw_profile = _infer_host_profile(base)
 
-    engine = (engine_override or meta.get("engine") or "").strip().lower()
+    engine = _normalize_engine_name(str(engine_override or meta.get("engine") or ""))
     engine_version = str(meta.get("engine_version") or "")
     kv_quant = str(meta.get("kv_quant") or "Unknown")
+    kv_type = str(meta.get("kv_type") or "")
     weight_quant = str(meta.get("weight_quant") or "Unknown")
     routing_mode = str(meta.get("routing_mode") or "unknown")
     spec_mode = str(meta.get("speculative_mode") or "none")
     parallel_slots = meta.get("parallel_slots")
     max_context = meta.get("max_context")
     thinking_default = meta.get("thinking_default")
+    split_mode = str(meta.get("split_mode") or "")
+    tensor_parallel = _opt_pos_int(meta.get("tensor_parallel"))
+    data_parallel = _opt_pos_int(meta.get("data_parallel"))
+    gpu_count = _opt_pos_int(meta.get("gpu_count"))
+    raw_nvlink = meta.get("nvlink")
+    nvlink: bool | None = raw_nvlink if isinstance(raw_nvlink, bool) else None
 
     model_entry: dict[str, Any] = {}
     if models and isinstance(models.get("data"), list):
@@ -157,15 +234,12 @@ def detect_engine_from_endpoint(
                 model_entry = first
 
     if not engine:
-        owned_by = str(model_entry.get("owned_by") or "").lower()
-        if health and ("max_context" in health or "loaded" in health):
-            engine = "basalt" if "basalt" in owned_by or host == "gx10" else "strata"
-        elif props or "status" in model_entry or "llamacpp" in owned_by:
-            engine = "llama.cpp"
-        elif "strata" in owned_by:
-            engine = "strata"
-        else:
-            engine = "unknown"
+        engine = _detect_engine_name(
+            health=health,
+            model_entry=model_entry,
+            props=props,
+            host=host,
+        )
 
     if not engine_version and health:
         engine_version = str(
@@ -186,14 +260,49 @@ def detect_engine_from_endpoint(
     if parallel_slots is None and health and isinstance(health.get("parallel"), int):
         parallel_slots = health["parallel"]
 
+    raw_status = model_entry.get("status")
+    status_args: list[Any] = (
+        raw_status.get("args") or [] if isinstance(raw_status, dict) else []
+    )
+
     if kv_quant == "Unknown" and health and isinstance(health.get("kv"), str):
         kv_quant = health["kv"]
-    if kv_quant == "Unknown" and isinstance(model_entry.get("status"), dict):
-        args = model_entry["status"].get("args") or []
-        for idx, token in enumerate(args):
-            if token in ("-ctk", "--cache-type-k") and idx + 1 < len(args):
-                kv_quant = str(args[idx + 1])
-                break
+    if kv_quant == "Unknown" and status_args:
+        found_kv = _extract_cli_arg(status_args, ("-ctk", "--cache-type-k"))
+        if found_kv:
+            kv_quant = found_kv
+
+    if not kv_type and health and isinstance(health.get("kv_type"), str):
+        kv_type = health["kv_type"]
+    if not kv_type and kv_quant != "Unknown":
+        kv_type = kv_quant
+    elif kv_type and kv_quant == "Unknown":
+        kv_quant = kv_type
+
+    if not split_mode and health and isinstance(health.get("split_mode"), str):
+        split_mode = health["split_mode"]
+    if not split_mode and status_args:
+        split_mode = _extract_cli_arg(status_args, ("-sm", "--split-mode"))
+
+    if tensor_parallel is None and health:
+        tensor_parallel = _opt_pos_int(health.get("tensor_parallel"))
+    if tensor_parallel is None and status_args:
+        tensor_parallel = _opt_pos_int(
+            _extract_cli_arg(status_args, ("-tp", "--tensor-parallel"))
+        )
+
+    if data_parallel is None and health:
+        data_parallel = _opt_pos_int(health.get("data_parallel"))
+    if data_parallel is None and status_args:
+        data_parallel = _opt_pos_int(
+            _extract_cli_arg(status_args, ("-dp", "--data-parallel"))
+        )
+
+    if gpu_count is None and health:
+        gpu_count = _opt_pos_int(health.get("gpu_count"))
+
+    if nvlink is None and health and isinstance(health.get("nvlink"), bool):
+        nvlink = health["nvlink"]
 
     if weight_quant == "Unknown":
         model_path_str = str(
@@ -219,11 +328,17 @@ def detect_engine_from_endpoint(
         model_alias=model_alias,
         weight_quant=weight_quant,
         kv_quant=kv_quant,
+        kv_type=kv_type,
         routing_mode=routing_mode,
         speculative_mode=spec_mode,
         thinking_default=thinking_default,
         parallel_slots=parallel_slots,
         max_context=max_context,
+        split_mode=split_mode,
+        tensor_parallel=tensor_parallel,
+        data_parallel=data_parallel,
+        gpu_count=gpu_count,
+        nvlink=nvlink,
         host=str(meta.get("host") or host),
         hardware_profile=str(meta.get("hardware_profile") or hw_profile),
         launch_env=launch_env,

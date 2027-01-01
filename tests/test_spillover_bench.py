@@ -55,9 +55,25 @@ def test_parse_int_list_and_percentile() -> None:
 
 def test_detect_served_host() -> None:
     assert sb.detect_served_host({"X-Local-Pool-Host": "x570-llm"}, None) == "x570"
+    # Authoritative x-local-pool-host must override model substring hints
+    assert (
+        sb.detect_served_host({"X-Local-Pool-Host": "gx10"}, "Muse-Glimmer-1.5")
+        == "gx10"
+    )
+    # Arbitrary host/engine/model labels supported cleanly
+    assert (
+        sb.detect_served_host({"X-Local-Pool-Host": "gpu-node-3"}, "local-llm")
+        == "gpu-node-3"
+    )
     assert sb.detect_served_host({}, "Muse-Glimmer-1.5") == "x570"
+    assert sb.detect_served_host({}, "openai/llamAmpere-30b") == "x570"
     assert sb.detect_served_host({"X-Served-By": "gx10"}, None) == "gx10"
     assert sb.detect_served_host({}, "Mistral-5-Nano") == "gx10"
+    assert (
+        sb.detect_served_host({"X-Upstream-Host": ""}, "openai/qwen3.9-coder")
+        == "qwen3.9-coder"
+    )
+    assert sb.detect_served_host({}, "local-llm") == "unknown"
     assert sb.detect_served_host({}, None) == "unknown"
 
 

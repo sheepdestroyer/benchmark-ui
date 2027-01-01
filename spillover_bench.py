@@ -57,21 +57,50 @@ def percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[min(rank - 1, len(ordered) - 1)], 4)
 
 
+_GENERIC_POOL_LABELS: frozenset[str] = frozenset(
+    {
+        "local-llm",
+        "local-llm-vl",
+        "local-llm-hass",
+        "route/auto",
+        "route/lan-auto",
+        "route/stage-coding",
+        "route/plan-execute",
+        "unknown",
+    }
+)
+
+
+def _normalize_host_or_label(raw: str) -> str:
+    val = raw.strip().lower()
+    if not val:
+        return ""
+    if val.startswith("openai/"):
+        val = val[len("openai/") :]
+    if "x570" in val or "glimmer" in val or "llamampere" in val:
+        return "x570"
+    if "gx10" in val or "basalt" in val or "mistral" in val:
+        return "gx10"
+    if val in _GENERIC_POOL_LABELS:
+        return ""
+    return val
+
+
 def detect_served_host(headers: dict[str, str], payload_model: str | None) -> str:
-    """Infer serving local host ('x570', 'gx10', or 'unknown') from headers/model."""
-    lower_headers = {k.lower(): v.lower() for k, v in headers.items()}
-    candidates = [
+    """Infer serving host/label, strictly prioritizing ``x-local-pool-host``."""
+    lower_headers = {k.lower(): v.strip() for k, v in headers.items() if v}
+
+    for candidate in (
         lower_headers.get("x-local-pool-host", ""),
         lower_headers.get("x-served-by", ""),
         lower_headers.get("x-upstream-host", ""),
         lower_headers.get("x-switchyard-model", ""),
-        (payload_model or "").lower(),
-    ]
-    joined = " ".join(c for c in candidates if c)
-    if "x570" in joined or "glimmer" in joined:
-        return "x570"
-    if "gx10" in joined or "basalt" in joined or "mistral" in joined:
-        return "gx10"
+        payload_model or "",
+    ):
+        normalized = _normalize_host_or_label(candidate)
+        if normalized:
+            return normalized
+
     return "unknown"
 
 

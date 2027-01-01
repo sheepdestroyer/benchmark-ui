@@ -14,15 +14,21 @@ from core.schemas import (
     EVAL_SCHEMA_VERSION,
     HARNESS_SCHEMA_VERSION,
     ROUTING_SCHEMA_VERSION,
+    TB41_SCHEMA_VERSION,
     EvalCandidateRecord,
     HarnessBenchRecord,
     LegacyRunRecord,
     RoutingSnapshotRecord,
+    TerminalBenchRecord,
+    _opt_int,
+    _parse_iso_duration_s,
     detect_artifact_kind,
     load_eval_candidate,
     load_harness_bench,
     load_legacy_run,
     load_routing_snapshot,
+    load_terminal_bench,
+    normalize_tb41_summary,
     parse_artifact,
 )
 from core.storage import (
@@ -133,7 +139,7 @@ def _sample_harness_payload(*, standalone_goose: bool = False) -> dict[str, Any]
 
 
 def test_schemas_detection_parsing_and_validation() -> None:
-    assert BENCHMARK_UI_VERSION == "2.0.0"
+    assert BENCHMARK_UI_VERSION == "2.1.0"
     assert detect_artifact_kind("not-a-dict") == "unknown"
     assert detect_artifact_kind({"foo": "bar"}) == "unknown"
     assert (
@@ -244,6 +250,121 @@ def test_schemas_detection_parsing_and_validation() -> None:
     with pytest.raises(ValueError, match="Unsupported"):
         parse_artifact({"unknown": True})
 
+    # Terminal-Bench 4.1 (terminal-bench-v1 + raw Harbor JobResult)
+    assert _opt_int(True) == 0 and _opt_int(7) == 7
+    assert _parse_iso_duration_s(None, "2027-01-01T00:00:00Z") is None
+    assert _parse_iso_duration_s(" ", "2027-01-01T00:00:00Z") is None
+    assert _parse_iso_duration_s("bad", "2027-01-01T00:00:00Z") is None
+    assert _parse_iso_duration_s("2027-01-01T00:00:00", "2027-01-01T00:00:12") == 12.0
+
+    raw_harbor = {
+        "schema_version": 1,
+        "id": "job-uuid-123",
+        "started_at": "2027-01-01T10:00:00Z",
+        "finished_at": "2027-01-01T10:05:00Z",
+        "n_total_trials": 3,
+        "stats": {
+            "n_completed_trials": 3,
+            "n_errored_trials": 1,
+            "n_input_tokens": 3000,
+            "n_cache_tokens": 2000,
+            "n_output_tokens": 500,
+            "cost_usd": 0.0,
+        },
+        "trial_results": [
+            {
+                "task_name": "wal-recovery-ordering",
+                "trial_name": "wal-recovery-ordering__1",
+                "agent_info": {
+                    "name": "terminus-2",
+                    "model_info": {"name": "openai/local-llm"},
+                },
+                "verifier_result": {"rewards": {"reward": 1.0}},
+                "started_at": "2027-01-01T10:00:00Z",
+                "finished_at": "2027-01-01T10:01:30Z",
+                "agent_result": {
+                    "n_input_tokens": 1000,
+                    "n_cache_tokens": 800,
+                    "n_output_tokens": 200,
+                    "cost_usd": 0.0,
+                },
+            },
+            {
+                "task_name": "wal-recovery-ordering",
+                "trial_name": "wal-recovery-ordering__2",
+                "verifier_result": {"rewards": {"score": 0.0, "note": "skip"}},
+                "agent_execution": {
+                    "started_at": "2027-01-01T10:01:30Z",
+                    "finished_at": "2027-01-01T10:02:00Z",
+                },
+                "exception_info": {"type": "TimeoutError"},
+            },
+            {
+                "task_name": "music-harmony",
+                "trial_name": "music-harmony__1",
+                "verifier_result": {"rewards": {"note": "non-numeric"}},
+                "reward": 1.0,
+                "wall_s": 45.0,
+            },
+        ],
+    }
+    tb_from_raw = parse_artifact(raw_harbor)
+    assert isinstance(tb_from_raw, TerminalBenchRecord)
+    assert tb_from_raw.schema_version == TB41_SCHEMA_VERSION
+    assert tb_from_raw.agent == "terminus-2"
+    assert tb_from_raw.model == "openai/local-llm"
+    assert tb_from_raw.repeats == 2
+    assert tb_from_raw.passed_trials == 2
+    assert tb_from_raw.total_trials == 3
+    assert tb_from_raw.errored_trials == 1
+    assert tb_from_raw.pass_rate == round(2 / 3, 4)
+    assert tb_from_raw.mean_wall_s == 55.0
+    assert tb_from_raw.token_usage["input_tokens"] == 3000
+    assert tb_from_raw.metadata["job_id"] == "job-uuid-123"
+
+    # Normalize with explicit task_domains, repeats, metadata, and no stats token totals
+    tb_norm = normalize_tb41_summary(
+        {"timestamp": "2027-01-01T12:00:00Z", "trials": []},
+        trials=[
+            {
+                "task": "music-harmony",
+                "passed": True,
+                "input_tokens": 500,
+                "cache_tokens": 400,
+                "output_tokens": 100,
+                "cost_usd": 0.0,
+            }
+        ],
+        task_domains={"music-harmony": "Media"},
+        tier="smoke",
+        agent="pi",
+        model="x570-llm",
+        host="x570",
+        repeats=3,
+        label="x570-smoke",
+        metadata={"lan_only": True},
+    )
+    assert tb_norm["by_domain"] == {
+        "Media": {"passed": 1, "total": 1, "pass_rate": 1.0}
+    }
+    assert tb_norm["mean_wall_s"] is None
+    assert tb_norm["token_usage"]["input_tokens"] == 500
+    assert tb_norm["metadata"]["lan_only"] is True
+    tb_rec = parse_artifact(tb_norm)
+    assert isinstance(tb_rec, TerminalBenchRecord) and tb_rec.label == "x570-smoke"
+
+    # Empty trials fallback uses stats counts
+    tb_empty = normalize_tb41_summary(
+        {"stats": {"n_completed_trials": 0, "n_errored_trials": 2}}
+    )
+    assert tb_empty["total_trials"] == 0 and tb_empty["pass_rate"] == 0.0
+    assert tb_empty["errored_trials"] == 2 and tb_empty["repeats"] == 1
+
+    with pytest.raises(ValueError, match="missing 'label'"):
+        load_terminal_bench({"schema_version": TB41_SCHEMA_VERSION, "label": "  "})
+    with pytest.raises(ValueError, match="missing 'terminal-bench-v1'"):
+        load_terminal_bench({"foo": "bar"})
+
 
 def test_promotion_gates_all_branches() -> None:
     rec_pass = load_eval_candidate(_sample_eval_payload(pass_all=True))
@@ -308,6 +429,15 @@ def test_storage_scan_write_and_import(
     assert ((hist / "evals" / "e1.json").stat().st_mode & 0o777) == 0o600
     atomic_write_json(snap / "harness" / "h1.json", _sample_harness_payload())
     atomic_write_json(
+        hist / "terminal_bench" / "tb1.json",
+        normalize_tb41_summary(
+            {"timestamp": "2027-01-01T12:00:00Z"},
+            trials=[{"task_name": "music-harmony", "passed": True}],
+            task_domains={"music-harmony": "Media"},
+            label="tb-smoke",
+        ),
+    )
+    atomic_write_json(
         snap / "routing" / "r1.json",
         {
             "schema_version": ROUTING_SCHEMA_VERSION,
@@ -343,6 +473,7 @@ def test_storage_scan_write_and_import(
     reg = scan_artifacts(roots)
     assert len(reg.evals) == 1
     assert len(reg.harnesses) == 1
+    assert len(reg.terminal_bench) == 1
     assert len(reg.routing) == 1
     assert len(reg.legacy) == 1
     assert reg.latest_routing("pareto_frontier") is not None
@@ -368,6 +499,19 @@ def test_storage_scan_write_and_import(
         roots,
     )
     assert k_rt == "routing" and p_rt.parent == hist / "routing"
+
+    k_tb, p_tb = import_json_artifact(
+        json.dumps(
+            normalize_tb41_summary(
+                {"timestamp": "2027-01-01T12:00:00Z"},
+                trials=[],
+                label="tb-import",
+            )
+        ).encode("utf-8"),
+        "tb_run.json",
+        roots,
+    )
+    assert k_tb == "terminal_bench" and p_tb.parent == hist / "terminal_bench"
 
     with pytest.raises(ValueError, match="Invalid UTF-8 JSON"):
         import_json_artifact(b"\xff\xfe", "bad.json", roots)

@@ -14,17 +14,20 @@ from core.schemas import (
     HarnessBenchRecord,
     LegacyRunRecord,
     RoutingSnapshotRecord,
+    TerminalBenchRecord,
     detect_artifact_kind,
     load_eval_candidate,
     load_harness_bench,
     load_legacy_run,
     load_routing_snapshot,
+    load_terminal_bench,
 )
 
-SUBDIRS = ("evals", "harness", "routing")
+SUBDIRS = ("evals", "harness", "terminal_bench", "routing")
 IMPORT_SUBDIR_MAP = {
     "eval": "evals",
     "harness": "harness",
+    "terminal_bench": "terminal_bench",
     "routing": "routing",
 }
 
@@ -43,6 +46,7 @@ class ArtifactRegistry:
 
     evals: list[EvalCandidateRecord] = field(default_factory=list)
     harnesses: list[HarnessBenchRecord] = field(default_factory=list)
+    terminal_bench: list[TerminalBenchRecord] = field(default_factory=list)
     routing: list[RoutingSnapshotRecord] = field(default_factory=list)
     legacy: list[LegacyRunRecord] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -108,7 +112,7 @@ def _load_json_dict(path: Path, warnings: list[str]) -> dict[str, Any] | None:
 
 
 def scan_artifacts(roots: StorageRoots) -> ArtifactRegistry:
-    """Scan ``{history,snapshots}/{evals,harness,routing}`` and legacy ``history/run_*.json``."""
+    """Scan ``{history,snapshots}/{evals,harness,terminal_bench,routing}`` and legacy ``history/run_*.json``."""
     registry = ArtifactRegistry()
 
     for tier, root in (
@@ -131,6 +135,12 @@ def scan_artifacts(roots: StorageRoots) -> ArtifactRegistry:
                     elif kind == "harness":
                         registry.harnesses.append(
                             load_harness_bench(
+                                data, source_path=str(path), source_tier=tier
+                            )
+                        )
+                    elif kind == "terminal_bench":
+                        registry.terminal_bench.append(
+                            load_terminal_bench(
                                 data, source_path=str(path), source_tier=tier
                             )
                         )
@@ -163,6 +173,7 @@ def scan_artifacts(roots: StorageRoots) -> ArtifactRegistry:
 
     registry.evals.sort(key=lambda r: (r.timestamp, r.label), reverse=True)
     registry.harnesses.sort(key=lambda r: (r.timestamp, r.label), reverse=True)
+    registry.terminal_bench.sort(key=lambda r: (r.timestamp, r.label), reverse=True)
     registry.routing.sort(key=lambda r: (r.timestamp, r.label), reverse=True)
     registry.legacy.sort(key=lambda r: (r.timestamp, r.filename), reverse=True)
     return registry
@@ -173,7 +184,7 @@ def import_json_artifact(
     filename: str,
     roots: StorageRoots,
 ) -> tuple[str, Path]:
-    """Validate and atomically import a dropped JSON file into ``history/{evals,harness,routing}/``."""
+    """Validate and atomically import a dropped JSON file into ``history/{evals,harness,terminal_bench,routing}/``."""
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -182,13 +193,15 @@ def import_json_artifact(
     kind = detect_artifact_kind(data)
     if kind not in IMPORT_SUBDIR_MAP:
         raise ValueError(
-            "Uploaded JSON is not a supported eval, harness, or routing snapshot artifact."
+            "Uploaded JSON is not a supported eval, harness, terminal_bench, or routing snapshot artifact."
         )
     # Run strict schema loader before persisting
     if kind == "eval":
         load_eval_candidate(data)
     elif kind == "harness":
         load_harness_bench(data)
+    elif kind == "terminal_bench":
+        load_terminal_bench(data)
     else:
         load_routing_snapshot(data)
 
