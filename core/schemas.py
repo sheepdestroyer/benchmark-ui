@@ -312,8 +312,13 @@ def normalize_tb41_summary(
 
     for item in raw_trials:
         task_name = str(item.get("task_name") or item.get("task") or "unknown")
+        bare_task_name = task_name.removeprefix("terminal-bench/")
         trial_name = str(item.get("trial_name") or task_name)
-        domain = domains_map.get(task_name) or str(item.get("domain") or "unknown")
+        domain = (
+            domains_map.get(task_name)
+            or domains_map.get(bare_task_name)
+            or str(item.get("domain") or "unknown")
+        )
 
         agent_info = _as_dict(item.get("agent_info"))
         if not resolved_agent and agent_info.get("name"):
@@ -423,7 +428,8 @@ def normalize_tb41_summary(
         or "terminal-bench/terminal-bench-cpu-only@4.1.0"
     )
     resolved_agent = resolved_agent or str(job_result.get("agent") or "unknown")
-    resolved_model = resolved_model or str(job_result.get("model") or "unknown")
+    default_model = "" if resolved_agent == "oracle" else "unknown"
+    resolved_model = resolved_model or str(job_result.get("model") or default_model)
     resolved_host = host.strip() or str(job_result.get("host") or "x570")
     timestamp = str(
         job_result.get("finished_at")
@@ -431,10 +437,11 @@ def normalize_tb41_summary(
         or job_result.get("timestamp")
         or ""
     )
+    default_label = "-".join(
+        part for part in (resolved_host, resolved_model, resolved_agent, tier) if part
+    )
     resolved_label = (
-        label.strip()
-        or str(job_result.get("label") or "").strip()
-        or f"{resolved_host}-{resolved_model}-{resolved_agent}-{tier}"
+        label.strip() or str(job_result.get("label") or "").strip() or default_label
     )
 
     merged_meta = dict(_as_dict(job_result.get("metadata")))
@@ -488,12 +495,14 @@ def load_terminal_bench(
     by_domain = {
         str(k): dict(v) for k, v in raw_by_domain.items() if isinstance(v, dict)
     }
+    agent_val = str(normalized.get("agent") or "unknown")
+    default_model = "" if agent_val == "oracle" else "unknown"
     return TerminalBenchRecord(
         label=str(normalized.get("label") or ""),
         dataset=str(normalized.get("dataset") or ""),
         tier=str(normalized.get("tier") or "custom"),
-        agent=str(normalized.get("agent") or "unknown"),
-        model=str(normalized.get("model") or "unknown"),
+        agent=agent_val,
+        model=str(normalized.get("model") or default_model),
         host=str(normalized.get("host") or "unknown"),
         repeats=max(1, _opt_int(normalized.get("repeats") or 1)),
         timestamp=str(normalized.get("timestamp") or ""),
